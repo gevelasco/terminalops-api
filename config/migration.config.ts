@@ -18,12 +18,12 @@ if (typeof process.env.DB_PASSWORD !== 'string' || process.env.DB_PASSWORD.lengt
   );
 }
 
-const isLocal =
-  process.env.NODE_ENV === 'local' ||
-  process.env.NODE_ENV === 'development' ||
-  !process.env.NODE_ENV;
+const srcMigrationsDir = path.join(process.cwd(), 'src', 'migrations');
+/** Imagen Docker solo trae `dist/`; `NODE_ENV` vacío en shell ⇒ antes 0 migraciones y "none pending". */
+const useSourceTree =
+  process.env.NODE_ENV !== 'production' && fs.existsSync(srcMigrationsDir);
 
-const entitiesRoot = path.join(process.cwd(), isLocal ? 'src' : 'dist/src');
+const entitiesRoot = path.join(process.cwd(), useSourceTree ? 'src' : 'dist/src');
 
 const dataSource = new DataSource({
   type: 'postgres',
@@ -33,10 +33,10 @@ const dataSource = new DataSource({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_DATABASE,
   entities: typeOrmEntityGlobsFromDir(entitiesRoot, {
-    includeTypeScript: isLocal,
+    includeTypeScript: useSourceTree,
   }),
   migrations: typeOrmMigrationGlobsFromDir(entitiesRoot, {
-    includeTypeScript: isLocal,
+    includeTypeScript: useSourceTree,
   }),
   migrationsTableName: 'migrations_list',
   migrationsTransactionMode: 'each',

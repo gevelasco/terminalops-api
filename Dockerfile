@@ -22,6 +22,10 @@ RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 COPY config ./config
 COPY data/tolls ./data/tolls
+# Nest assets a veces no dejan el JSON en dist en CI; migraciones lo requieren.
+RUN mkdir -p dist/src/tolls/data
+COPY --from=builder /app/src/tolls/data/toll-plazas.seed.json ./dist/src/tolls/data/toll-plazas.seed.json
+COPY --from=builder /app/src/tolls/data/toll-plazas.seed.json ./data/tolls/toll-plazas.seed.json
 
 COPY docker/entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh

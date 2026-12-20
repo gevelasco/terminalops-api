@@ -1,48 +1,5 @@
-import * as fs from 'fs';
-import * as path from 'path';
 import { MigrationInterface, QueryRunner } from 'typeorm';
-
-type TollPlazaSeedRow = {
-  plazaId: number;
-  name: string;
-  section: string | null;
-  lat: number;
-  lng: number;
-  tEjeLig: number | null;
-  tAutobus2: number | null;
-  tAutobus3: number | null;
-  tAutobus4: number | null;
-  tCamion2: number | null;
-  tCamion3: number | null;
-  tCamion4: number | null;
-  tCamion5: number | null;
-  tCamion6: number | null;
-  tCamion7: number | null;
-  tCamion8: number | null;
-  tCamion9: number | null;
-  tEjePes: number | null;
-};
-
-function loadSeedRows(): TollPlazaSeedRow[] {
-  const candidates = [
-    path.join(__dirname, '..', 'tolls', 'data', 'toll-plazas.seed.json'),
-    path.join(process.cwd(), 'dist', 'src', 'tolls', 'data', 'toll-plazas.seed.json'),
-    path.join(process.cwd(), 'src', 'tolls', 'data', 'toll-plazas.seed.json'),
-  ];
-  for (const filePath of candidates) {
-    if (!fs.existsSync(filePath)) {
-      continue;
-    }
-    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as TollPlazaSeedRow[];
-    if (!Array.isArray(raw) || raw.length === 0) {
-      throw new Error(`Seed de casetas vacío: ${filePath}`);
-    }
-    return raw;
-  }
-  throw new Error(
-    'No se encontró toll-plazas.seed.json (src/tolls/data o dist/src/tolls/data).',
-  );
-}
+import { loadTollPlazaSeedRows } from 'src/tolls/toll-plaza-seed-json';
 
 export class TollPlazasCatalog1753330000000 implements MigrationInterface {
   name = 'TollPlazasCatalog1753330000000';
@@ -78,7 +35,7 @@ export class TollPlazasCatalog1753330000000 implements MigrationInterface {
         ON terminalops.toll_plazas (lat, lng);
     `);
 
-    const rows = loadSeedRows();
+    const rows = loadTollPlazaSeedRows(__dirname);
     const chunkSize = 200;
     for (let i = 0; i < rows.length; i += chunkSize) {
       const chunk = rows.slice(i, i + chunkSize);
