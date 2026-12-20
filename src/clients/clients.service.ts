@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -82,9 +83,22 @@ export class ClientsService {
   ) {}
 
   async create(companyId: number, dto: CreateClientDto, actor?: AuthUser) {
+    const name = dto.name?.trim() ?? '';
+    if (!name) {
+      throw new BadRequestException('El nombre del cliente es obligatorio.');
+    }
+    const duplicate = await this.clientsRepo
+      .createQueryBuilder('client')
+      .where('client.company_id = :companyId', { companyId })
+      .andWhere('client.is_active = true')
+      .andWhere('LOWER(TRIM(client.name)) = LOWER(TRIM(:name))', { name })
+      .getOne();
+    if (duplicate) {
+      throw new ConflictException('Ya existe un cliente con ese nombre.');
+    }
     const client = this.clientsRepo.create({
       companyId,
-      name: dto.name,
+      name,
       rfc: dto.rfc,
       relationshipStartedOn: dto.relationshipStartedOn,
       notes: dto.notes,
