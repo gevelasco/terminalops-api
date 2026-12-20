@@ -87,7 +87,7 @@ export class InvitationCodesService {
     if (!row.isActive) {
       return false;
     }
-    if (row.purpose !== purpose) {
+    if (!this.purposeMatches(row, purpose)) {
       return false;
     }
     if (row.usedCount >= row.maxUses) {
@@ -97,5 +97,23 @@ export class InvitationCodesService {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Alta nueva acepta códigos `signup` o `upgrade` (Standard/Pro beta):
+   * el plan otorgado viene de `granted_plan`.
+   * Upgrade en cuenta existente solo acepta `purpose === upgrade`.
+   */
+  private purposeMatches(
+    row: InvitationCode,
+    expected: InvitationPurpose,
+  ): boolean {
+    if (row.purpose === expected) {
+      return true;
+    }
+    if (expected !== 'signup' || row.purpose !== 'upgrade') {
+      return false;
+    }
+    return row.grantedPlan === 'standard' || row.grantedPlan === 'pro';
   }
 }
