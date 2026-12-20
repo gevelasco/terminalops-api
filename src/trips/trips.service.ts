@@ -19,6 +19,7 @@ import {
 import { parseOptionalNumericId } from 'src/common/utils/tenant.util';
 import { AppUser } from 'src/users/entities/app-user.entity';
 import { Client } from 'src/clients/entities/client.entity';
+import { ClientDelivery } from 'src/clients/entities/client-delivery.entity';
 import { pickClientDelivery } from 'src/clients/utils/pick-client-delivery';
 import { Company } from 'src/companies/entities/company.entity';
 import { Equipment } from 'src/equipment/entities/equipment.entity';
@@ -86,6 +87,15 @@ import {
 } from './lifecycle/resolve-planned-schedule';
 import { TripFleetStatusSyncService } from './lifecycle/trip-fleet-status-sync.service';
 import { TripLifecycleService } from './lifecycle/trip-lifecycle.service';
+import { TripClientPaymentsService } from './trip-client-payments.service';
+import {
+  mapTripEntityToBalanceRow,
+  isTripBillableForReporting,
+} from 'src/clients/utils/client-balance-trip.util';
+import {
+  tripCollectedAmountFromPayments,
+  tripCreditReceivableWithPayments,
+} from 'src/clients/utils/client-balance-payments.util';
 import { UnitTripOdometerService } from 'src/units/unit-trip-odometer.service';
 import { rejectLegacyScheduleFields } from './reject-legacy-trip-schedule-fields';
 import { rejectClientTripStatusMutation } from './trip-status-lock.util';
@@ -175,6 +185,7 @@ export class TripsService {
     private readonly activityEvents: ActivityEventsService,
     private readonly tripLoadPlaces: TripLoadPlacesService,
     private readonly fileService: FileService,
+    private readonly tripClientPayments: TripClientPaymentsService,
   ) {}
 
   private tripRelations = [
@@ -325,6 +336,38 @@ export class TripsService {
     return { total };
   }
 
+  private async attachClientDeliveriesForMapTrips(trips: Trip[]): Promise<Trip[]> {
+    const clientIds = [
+      ...new Set(
+        trips
+          .map((trip) => trip.client?.id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+    if (clientIds.length === 0) {
+      return trips;
+    }
+    const deliveryRepo = this.clientsRepo.manager.getRepository(ClientDelivery);
+    const deliveries = await deliveryRepo.find({
+      where: { clientId: In(clientIds) },
+      order: { sortOrder: 'ASC', id: 'ASC' },
+    });
+    const byClient = new Map<number, ClientDelivery[]>();
+    for (const row of deliveries) {
+      const list = byClient.get(row.clientId) ?? [];
+      list.push(row);
+      byClient.set(row.clientId, list);
+    }
+    for (const trip of trips) {
+      const client = trip.client;
+      if (!client) {
+        continue;
+      }
+      client.deliveries = byClient.get(client.id) ?? [];
+    }
+    return trips;
+  }
+
   async findForMap(companyId: number): Promise<TripsMapResponseDto> {
     this.tripLifecycle.kickCompanyLifecycleFresh(companyId);
 
@@ -334,14 +377,14 @@ export class TripsService {
         .createQueryBuilder('trip')
         .leftJoinAndSelect('trip.destinationRate', 'rate')
         .leftJoinAndSelect('trip.client', 'client')
-        .leftJoinAndSelect('client.deliveries', 'deliveries')
         .where('trip.companyId = :companyId', { companyId })
         .andWhere(tripNotDeletedSql('trip'))
         .andWhere('trip.status IN (:...statuses)', {
           statuses: ['scheduled', 'in_transit'],
         })
         .orderBy('trip.plannedDepartureAt', 'ASC')
-        .getMany(),
+        .getMany()
+        .then((rows) => this.attachClientDeliveriesForMapTrips(rows)),
       this.operationalCenters.findAllEntities(companyId),
     ]);
 
@@ -532,7 +575,17 @@ export class TripsService {
       order: { slot: 'ASC' },
     });
 
-    return mapTripToResponse(trip, equipment, authorLookup, {
+    const paymentRows = await this.tripClientPayments.listPaymentsForTripIds(
+      companyId,
+      [tripId],
+    );
+    const collectedAmount = tripCollectedAmountFromPayments(
+      mapTripEntityToBalanceRow(trip),
+      paymentRows,
+    );
+
+    return {
+      ...mapTripToResponse(trip, equipment, authorLookup, {
       operationConfig,
       drawerDisplay,
       containers: containerRows.map((row) => ({
@@ -540,7 +593,9 @@ export class TripsService {
         containerType: row.containerType,
         containerNumber: row.containerNumber?.trim() || null,
       })),
-    });
+    }),
+      clientCollectedAmount: collectedAmount,
+    };
   }
 
   /** GET /trips/:id?view=expense-relations — sin lifecycle, bitácora ni tarifa. */
@@ -1658,6 +1713,7 @@ export class TripsService {
     tripId: number,
     collected: boolean,
     actor?: AuthUser,
+    collectedAtRaw?: string,
   ) {
     const trip = await this.getTripEntity(companyId, tripId);
     if (trip.hasClientBilling === false) {
@@ -1670,15 +1726,40 @@ export class TripsService {
         'Solo maniobras completadas o canceladas pueden marcarse como cobradas.',
       );
     }
-    if ((trip.clientCollectedAt != null) === collected) {
+    const balanceRow = mapTripEntityToBalanceRow(trip);
+    const existingPayments = await this.tripClientPayments.listPaymentsForTripIds(
+      companyId,
+      [tripId],
+    );
+    const receivable = tripCreditReceivableWithPayments(balanceRow, existingPayments);
+    const trimmedCollectedAt = collectedAtRaw?.trim();
+    const paidAt = collected
+      ? trimmedCollectedAt
+        ? parseOptionalIsoDate(trimmedCollectedAt, 'collectedAt')!
+        : new Date()
+      : null;
+
+    if (collected && receivable <= 0.004) {
       return this.findOne(companyId, tripId);
     }
-    await this.tripsRepo.update(
-      { id: trip.id, companyId },
-      {
-        clientCollectedAt: collected ? new Date() : null,
-      },
-    );
+    if (
+      !collected &&
+      receivable > 0 &&
+      existingPayments.length === 0 &&
+      trip.clientCollectedAt == null
+    ) {
+      return this.findOne(companyId, tripId);
+    }
+
+    if (collected && paidAt) {
+      await this.tripClientPayments.applyRemainingAsPayment({
+        companyId,
+        tripId,
+        paidAt,
+      });
+    } else if (!collected) {
+      await this.tripClientPayments.revertAllPaymentsForTrip(companyId, tripId);
+    }
     const maneuverRef = trip.maneuverCode?.trim() || `#${trip.id}`;
     const clientLabel = trip.clientName?.trim() || 'Cliente';
     await this.activityEvents.record({

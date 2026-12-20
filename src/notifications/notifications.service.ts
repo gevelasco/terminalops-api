@@ -8,6 +8,12 @@ import { ExpensesService } from 'src/expenses/expenses.service';
 import { Trip } from 'src/trips/entities/trip.entity';
 import { Unit } from 'src/units/entities/unit.entity';
 import { OPERATIONAL_TZ } from 'src/reports/reports-filter.util';
+import {
+  sqlBillableTripCondition,
+  resolveTripSchema,
+  sqlTripClientReceivableFromJoin,
+  sqlTripPaidByTripCte,
+} from 'src/clients/utils/trip-client-collection-sql.util';
 import { NotificationsQueryDto } from './dto/notifications-query.dto';
 import {
   notificationOverdueFetchFrom,
@@ -275,20 +281,23 @@ export class NotificationsService {
       due_date: string;
     }>
   > {
+    const schema = resolveTripSchema(this.tripsRepo.metadata.schema);
+    const receivableExpr = sqlTripClientReceivableFromJoin('trip', 'tp');
     return this.tripsRepo.query(
       `
+      WITH ${sqlTripPaidByTripCte(schema, '$1')}
       SELECT
         trip.id AS trip_id,
         COALESCE(NULLIF(TRIM(trip.maneuver_code), ''), CONCAT('M-', trip.id)) AS maneuver_code,
         COALESCE(NULLIF(TRIM(trip.client_name), ''), 'Sin cliente') AS client_name,
         ((trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date + trip.credit_days)::text AS due_date
-      FROM ${this.tripsRepo.metadata.schema}.trips trip
+      FROM ${schema}.trips trip
+      LEFT JOIN trip_paid tp ON tp.trip_id = trip.id
       WHERE trip.company_id = $1
         AND trip.deleted_at IS NULL
-        AND trip.client_collected_at IS NULL
+        AND (${receivableExpr}) > 0.004
+        AND ${sqlBillableTripCondition('trip')}
         AND trip.completed_at IS NOT NULL
-        AND trip.client_charge IS NOT NULL
-        AND trip.client_charge::numeric > 0
         AND ((trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date + trip.credit_days)
           BETWEEN $2::date AND $3::date
       ORDER BY due_date DESC, trip.id DESC

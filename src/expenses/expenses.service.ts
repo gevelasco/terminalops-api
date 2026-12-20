@@ -497,9 +497,13 @@ export class ExpensesService {
       rows.map((row) => this.attachExpenseActivityRelations(row)),
     );
     return {
-      items: withRelations.map((row) =>
-        actualEntryFromSerialized(serializeExpense(row)),
-      ),
+      items: withRelations.map((row) => {
+        const expense = serializeExpense(row);
+        return {
+          ...actualEntryFromSerialized(expense),
+          expense,
+        };
+      }),
     };
   }
 

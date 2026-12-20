@@ -177,6 +177,14 @@ export class CreateOperatorDto {
   @IsString()
   name: string;
 
+  @ApiPropertyOptional({
+    description: 'Alias operativo para coordinación y listados.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  alias?: string;
+
   @ApiPropertyOptional({ default: true })
   @IsOptional()
   @IsBoolean()

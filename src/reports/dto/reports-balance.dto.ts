@@ -63,6 +63,8 @@ export type ReportsBalanceDailyActivityEventDto = {
   kind: 'income' | 'expense' | 'receivable' | 'payable';
   label: string;
   amount: number;
+  /** Abono parcial vs liquidación de saldo (solo kind=income). */
+  incomeSubtype?: 'installment' | 'settlement';
 };
 
 export type ReportsBalanceDailyActivityDayDto = {

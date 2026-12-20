@@ -537,7 +537,7 @@ export class UsersService {
         : users.filter((user) => user.role !== 'superadmin');
     return visible
       .filter((user) => this.isCompanyUserListed(user.status))
-      .map((user) => this.toCompanyUserResponse(user));
+      .map((user) => this.toCompanyUserResponse(user, { list: true }));
   }
 
   toCompanyAccountResponse(company: {
@@ -828,9 +828,14 @@ export class UsersService {
     );
   }
 
-  private toCompanyUserResponse(user: AppUser) {
+  private toCompanyUserResponse(
+    user: AppUser,
+    options?: { list?: boolean },
+  ) {
+    const list = options?.list === true;
     const moduleGrants = normalizeStaffModuleGrantsFromRows(user.moduleAccess ?? []);
     const moduleCodes = moduleCodesFromStaffGrants(moduleGrants);
+    const hasPhoto = Boolean(user.photoDataUrl?.trim());
     return {
       id: user.id,
       username: user.username,
@@ -838,7 +843,8 @@ export class UsersService {
       email: user.email ?? '',
       phone: user.phone ?? '',
       jobTitle: this.resolveUserJobTitle(user),
-      photoDataUrl: user.photoDataUrl ?? '',
+      hasPhoto,
+      ...(list ? {} : { photoDataUrl: user.photoDataUrl ?? '' }),
       department: this.resolveUserDepartment(user.role),
       workLocation: this.resolveUserWorkLocation(user),
       role: user.role,

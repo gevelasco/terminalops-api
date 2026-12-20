@@ -10,6 +10,7 @@ import { ClientDocument } from 'src/clients/entities/client-document.entity';
 import { ClientPaymentTerms } from 'src/clients/entities/client-payment-terms.entity';
 import { Expense } from 'src/expenses/entities/expense.entity';
 import { Trip } from 'src/trips/entities/trip.entity';
+import { TripsModule } from 'src/trips/trips.module';
 import { ClientsBalanceService } from './clients-balance.service';
 import { ClientsController } from './clients.controller';
 import { ClientsService } from './clients.service';
@@ -28,6 +29,7 @@ import { ClientsService } from './clients.service';
     ]),
     DestinationRatesModule,
     OperationalCentersModule,
+    TripsModule,
   ],
   controllers: [ClientsController],
   providers: [ClientsService, ClientsBalanceService],

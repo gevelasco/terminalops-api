@@ -60,6 +60,7 @@ export function serializeOperator(
     return {
       id: operator.id,
       name: operator.name,
+      alias: operator.alias?.trim() || '',
       hasPhoto,
       status: operator.status,
       isActive: operator.isActive !== false,
@@ -74,6 +75,7 @@ export function serializeOperator(
     id: operator.id,
     companyId: operator.companyId,
     name: operator.name,
+    alias: operator.alias?.trim() || '',
     hasPhoto,
     photoDataUrl: operator.photoDataUrl ?? '',
     birthDate: operator.birthDate ?? null,

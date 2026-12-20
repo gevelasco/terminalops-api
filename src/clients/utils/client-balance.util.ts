@@ -4,9 +4,13 @@ import {
 } from './client-balance-operational-date.util';
 import { parseMoney } from './client-balance-money.util';
 import {
+  tripCollectedAmountFromPayments,
+  tripCreditReceivableWithPayments,
+  type ClientBalancePaymentRow,
+} from './client-balance-payments.util';
+import {
   isTripBillableForReporting,
   isTripClientCollected,
-  tripCreditReceivable,
   tripDueDate,
   tripKm,
   tripRevenue,
@@ -35,12 +39,18 @@ export interface ClientUpcomingPaymentRowDto {
   maneuverCode: string;
   dueYmd: string;
   dueLabel: string;
+  /** Saldo pendiente de la maniobra. */
   amount: number;
+  /** Monto pactado (`client_charge`). */
+  chargeAmount: number;
+  /** Suma de abonos aplicados a la maniobra. */
+  paidAmount: number;
   badgeVariant: ClientPaymentDueBadgeVariant;
   statusHint: string;
 }
 
 export interface ClientPaymentHistoryRowDto {
+  paymentId?: string;
   tripId: string;
   maneuverCode: string;
   dueYmd: string;
@@ -49,6 +59,8 @@ export interface ClientPaymentHistoryRowDto {
   collectedLabel: string;
   amount: number;
   delayDays: number;
+  /** `installment` = abono parcial; `settlement` = liquidación del saldo. */
+  paymentKind?: 'installment' | 'settlement';
 }
 
 export interface ClientBalanceSummaryDto {
@@ -211,23 +223,34 @@ export function deriveClientCommercialHealthFromSummary(
   return 'good_standing';
 }
 
+function paymentsForClientTrips(
+  trips: readonly ClientBalanceTripRow[],
+  payments: readonly ClientBalancePaymentRow[] | undefined,
+): ClientBalancePaymentRow[] {
+  const list = payments ?? [];
+  const tripIds = new Set(trips.map((t) => t.id.trim()));
+  return list.filter((p) => tripIds.has(p.tripId.trim()));
+}
+
 export function buildClientBalanceSummary(
   clientId: string,
   trips: readonly ClientBalanceTripRow[],
   expenses: readonly ClientBalanceExpenseRow[] = [],
+  payments: readonly ClientBalancePaymentRow[] = [],
   asOf: Date = new Date(),
 ): ClientBalanceSummaryDto {
   const subset = trips.filter((trip) => tripMatchesClient(trip, clientId));
   const billable = subset.filter((trip) => isTripBillableForReporting(trip));
   const completed = subset.filter((trip) => trip.status === 'completed');
   const asOfYmd = operationalYmd(asOf);
+  const scopedPayments = paymentsForClientTrips(subset, payments);
 
   const collected = billable.reduce(
-    (sum, trip) => sum + (isTripClientCollected(trip) ? tripRevenue(trip) : 0),
+    (sum, trip) => sum + tripCollectedAmountFromPayments(trip, scopedPayments),
     0,
   );
   const receivable = billable.reduce(
-    (sum, trip) => sum + tripCreditReceivable(trip),
+    (sum, trip) => sum + tripCreditReceivableWithPayments(trip, scopedPayments),
     0,
   );
   const totalRevenue = billable.reduce((sum, trip) => sum + tripRevenue(trip), 0);
@@ -243,10 +266,49 @@ export function buildClientBalanceSummary(
   const paymentHistory: ClientPaymentHistoryRowDto[] = [];
   const delayDaysSamples: number[] = [];
 
+  const tripById = new Map(billable.map((trip) => [trip.id, trip]));
+
+  for (const trip of billable) {
+    const charge = tripRevenue(trip);
+    const tripPayments = scopedPayments
+      .filter((p) => p.tripId === trip.id)
+      .sort((a, b) => a.paidAt.localeCompare(b.paidAt));
+    let cumulative = 0;
+    const due = tripDueDate(trip);
+    const dueYmdDefault = due ? operationalYmd(due) : asOfYmd;
+    for (const payment of tripPayments) {
+      cumulative += payment.amount;
+      const collectedDate = new Date(payment.paidAt);
+      const collectedYmd = operationalYmd(collectedDate);
+      let delayDays = 0;
+      if (due) {
+        const diffMs = collectedDate.getTime() - due.getTime();
+        delayDays = Math.round(diffMs / 86400000);
+        delayDaysSamples.push(delayDays);
+      }
+      paymentHistory.push({
+        paymentId: payment.id,
+        tripId: trip.id,
+        maneuverCode: trip.maneuverCode,
+        dueYmd: dueYmdDefault,
+        dueLabel: dateLabel(dueYmdDefault),
+        collectedYmd,
+        collectedLabel: dateLabelFromIso(payment.paidAt),
+        amount: payment.amount,
+        delayDays,
+        paymentKind:
+          cumulative >= charge - 0.004 ? 'settlement' : 'installment',
+      });
+    }
+  }
+
   for (const trip of billable) {
     const due = tripDueDate(trip);
-
-    if (isTripClientCollected(trip)) {
+    const tripPaymentRows = scopedPayments.filter((p) => p.tripId === trip.id);
+    if (
+      tripPaymentRows.length === 0 &&
+      isTripClientCollected(trip)
+    ) {
       const iso = (trip.clientCollectedAt ?? '').trim();
       if (!iso) {
         continue;
@@ -255,13 +317,11 @@ export function buildClientBalanceSummary(
       const collectedYmd = operationalYmd(collectedDate);
       const dueYmd = due ? operationalYmd(due) : asOfYmd;
       let delayDays = 0;
-
       if (due) {
         const diffMs = collectedDate.getTime() - due.getTime();
         delayDays = Math.round(diffMs / 86400000);
         delayDaysSamples.push(delayDays);
       }
-
       paymentHistory.push({
         tripId: trip.id,
         maneuverCode: trip.maneuverCode,
@@ -271,8 +331,13 @@ export function buildClientBalanceSummary(
         collectedLabel: dateLabelFromIso(iso),
         amount: tripRevenue(trip),
         delayDays,
+        paymentKind: 'settlement',
       });
     } else if (due) {
+      const remaining = tripCreditReceivableWithPayments(trip, scopedPayments);
+      if (remaining <= 0) {
+        continue;
+      }
       const diffMs = asOf.getTime() - due.getTime();
       const overdueDays = Math.round(diffMs / 86400000);
       if (overdueDays > 0) {
@@ -293,7 +358,9 @@ export function buildClientBalanceSummary(
   let nextDueYmd: string | null = null;
 
   for (const trip of billable) {
-    const amount = tripCreditReceivable(trip);
+    const chargeAmount = tripRevenue(trip);
+    const paidAmount = tripCollectedAmountFromPayments(trip, scopedPayments);
+    const amount = tripCreditReceivableWithPayments(trip, scopedPayments);
     if (amount <= 0) {
       continue;
     }
@@ -308,6 +375,8 @@ export function buildClientBalanceSummary(
       dueYmd,
       dueLabel: dateLabel(dueYmd),
       amount,
+      chargeAmount,
+      paidAmount,
       badgeVariant: dueBadgeVariant(dueYmd, asOfYmd),
       statusHint: dueStatusHint(dueYmd, asOfYmd),
     });
@@ -400,6 +469,7 @@ export function buildClientBalancePeriodSummary(
   expenses: readonly ClientBalanceExpenseRow[],
   from: string,
   to: string,
+  payments: readonly ClientBalancePaymentRow[] = [],
   asOf: Date = new Date(),
 ): ClientBalancePeriodSummaryDto {
   const asOfYmd = operationalYmd(asOf);
@@ -415,33 +485,77 @@ export function buildClientBalancePeriodSummary(
   const billable = inPeriod.filter((t) => isTripBillableForReporting(t));
   const completed = inPeriod.filter((t) => t.status === 'completed');
 
-  const collectedInPeriod = allForClient.filter((t) => {
-    if (!isTripClientCollected(t)) return false;
-    const iso = (t.clientCollectedAt ?? '').trim();
-    if (!iso) return false;
-    const ymd = operationalYmd(new Date(iso));
-    return ymd >= from && ymd <= to;
-  });
+  const scopedPayments = paymentsForClientTrips(allForClient, payments);
+  const tripById = new Map(allForClient.map((t) => [t.id, t]));
 
-  const paymentHistory: ClientPaymentHistoryRowDto[] = collectedInPeriod.map((t) => {
-    const collectedYmd = operationalYmd(new Date(t.clientCollectedAt!));
-    const due = tripDueDate(t);
+  const paymentHistory: ClientPaymentHistoryRowDto[] = [];
+  const billableForHistory = allForClient.filter((t) =>
+    isTripBillableForReporting(t),
+  );
+  for (const trip of billableForHistory) {
+    const charge = tripRevenue(trip);
+    const tripPayments = scopedPayments
+      .filter((p) => p.tripId === trip.id)
+      .sort((a, b) => a.paidAt.localeCompare(b.paidAt));
+    let cumulative = 0;
+    const due = tripDueDate(trip);
+    const dueYmdDefault = due ? operationalYmd(due) : asOfYmd;
+    for (const payment of tripPayments) {
+      cumulative += payment.amount;
+      const collectedDate = new Date(payment.paidAt);
+      const collectedYmd = operationalYmd(collectedDate);
+      if (collectedYmd < from || collectedYmd > to) {
+        continue;
+      }
+      const delayDays = due
+        ? Math.round((collectedDate.getTime() - due.getTime()) / 86_400_000)
+        : 0;
+      paymentHistory.push({
+        paymentId: payment.id,
+        tripId: trip.id,
+        maneuverCode: trip.maneuverCode,
+        dueYmd: dueYmdDefault,
+        dueLabel: dateLabel(dueYmdDefault),
+        collectedYmd,
+        collectedLabel: dateLabelFromIso(payment.paidAt),
+        amount: payment.amount,
+        delayDays,
+        paymentKind:
+          cumulative >= charge - 0.004 ? 'settlement' : 'installment',
+      });
+    }
+  }
+
+  for (const trip of allForClient) {
+    const tripPayments = scopedPayments.filter((p) => p.tripId === trip.id);
+    if (tripPayments.length > 0 || !isTripClientCollected(trip)) {
+      continue;
+    }
+    const iso = (trip.clientCollectedAt ?? '').trim();
+    if (!iso) {
+      continue;
+    }
+    const collectedYmd = operationalYmd(new Date(iso));
+    if (collectedYmd < from || collectedYmd > to) {
+      continue;
+    }
+    const due = tripDueDate(trip);
     const dueYmd = due ? operationalYmd(due) : collectedYmd;
     const collectedDate = new Date(`${collectedYmd}T12:00:00`);
     const dueDate = new Date(`${dueYmd}T12:00:00`);
-    const diffMs = collectedDate.getTime() - dueDate.getTime();
-    const delayDays = Math.round(diffMs / 86_400_000);
-    return {
-      tripId: t.id,
-      maneuverCode: t.maneuverCode,
+    const delayDays = Math.round((collectedDate.getTime() - dueDate.getTime()) / 86_400_000);
+    paymentHistory.push({
+      tripId: trip.id,
+      maneuverCode: trip.maneuverCode,
       dueYmd,
       dueLabel: dateLabel(dueYmd),
       collectedYmd,
-      collectedLabel: dateLabelFromIso(t.clientCollectedAt!),
-      amount: tripRevenue(t),
+      collectedLabel: dateLabelFromIso(iso),
+      amount: tripRevenue(trip),
       delayDays,
-    };
-  });
+      paymentKind: 'settlement',
+    });
+  }
   paymentHistory.sort((a, b) => b.collectedYmd.localeCompare(a.collectedYmd));
 
   return {
@@ -499,7 +613,7 @@ export function buildClientBalanceOverview(
       toBalanceOverviewItem(
         client.id,
         client.name,
-        buildClientBalanceSummary(client.id, trips, expenses, asOf),
+        buildClientBalanceSummary(client.id, trips, expenses, [], asOf),
       ),
     );
 

@@ -5,6 +5,8 @@ import { Client } from 'src/clients/entities/client.entity';
 import { Equipment } from 'src/equipment/entities/equipment.entity';
 import { Operator } from 'src/operators/entities/operator.entity';
 import { Trip } from 'src/trips/entities/trip.entity';
+import { TripClientPayment } from 'src/trips/entities/trip-client-payment.entity';
+import { TripClientPaymentsService } from './trip-client-payments.service';
 import { Unit } from 'src/units/entities/unit.entity';
 import { TripContainer } from 'src/trips/entities/trip-container.entity';
 import { TripDocument } from 'src/trips/entities/trip-document.entity';
@@ -35,6 +37,7 @@ import { TripsService } from './trips.service';
     OperationalCentersModule,
     TypeOrmModule.forFeature([
       Trip,
+      TripClientPayment,
       TripContainer,
       TripDocument,
       TripEquipment,
@@ -54,6 +57,7 @@ import { TripsService } from './trips.service';
   controllers: [TripsController],
   providers: [
     TripsService,
+    TripClientPaymentsService,
     TripLoadPlacesService,
     FuelEstimatorService,
     TripLifecycleService,
@@ -62,6 +66,7 @@ import { TripsService } from './trips.service';
   ],
   exports: [
     TripsService,
+    TripClientPaymentsService,
     TripLoadPlacesService,
     FuelEstimatorService,
     TripLifecycleService,

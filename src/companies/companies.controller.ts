@@ -82,6 +82,7 @@ import { UpdateCompanyUserDto } from '../users/dto/update-company-user.dto';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationsQueryDto } from '../notifications/dto/notifications-query.dto';
 import { PlanEnforcementService } from '../common/billing/plan-enforcement.service';
+import { DataImportUniquenessService } from './data-import-uniqueness.service';
 
 
 function parseIncludeFleetTenure(value?: string): boolean {
@@ -128,6 +129,7 @@ export class CompaniesController {
     private readonly usersService: UsersService,
     private readonly notificationsService: NotificationsService,
     private readonly planEnforcement: PlanEnforcementService,
+    private readonly dataImportUniqueness: DataImportUniquenessService,
   ) {}
 
   @Get(':companyId')
@@ -225,6 +227,53 @@ export class CompaniesController {
       clientId,
       periodFrom,
       periodTo,
+    );
+  }
+
+  @Post(':companyId/clients/:clientId/client-payments')
+  @ApiOperation({
+    summary:
+      'Registrar abono a cliente (asigna FIFO por vencimiento o a una maniobra)',
+  })
+  async postClientPayment(
+    @Param('companyId', ParseIntPipe) companyId: number,
+    @Param('clientId') clientId: string,
+    @Body()
+    body: { amount: string | number; paidAt?: string; tripId?: string },
+    @LoggedUser() user: AuthUser,
+  ) {
+    assertModuleWrite(user, APP_MODULE_CODES.TRIPS);
+    const tenantId = await this.companiesService.assertAccessAndResolve(
+      user,
+      companyId,
+    );
+    return this.clientsBalanceService.registerClientPayment(
+      tenantId,
+      clientId,
+      body,
+      user,
+    );
+  }
+
+  @Delete(':companyId/clients/:clientId/client-payments/:paymentId')
+  @ApiOperation({
+    summary: 'Revertir un abono o pago de liquidación (solo esa fila del libro)',
+  })
+  async deleteClientPayment(
+    @Param('companyId', ParseIntPipe) companyId: number,
+    @Param('clientId') clientId: string,
+    @Param('paymentId') paymentId: string,
+    @LoggedUser() user: AuthUser,
+  ) {
+    assertModuleWrite(user, APP_MODULE_CODES.TRIPS);
+    const tenantId = await this.companiesService.assertAccessAndResolve(
+      user,
+      companyId,
+    );
+    return this.clientsBalanceService.revertClientPayment(
+      tenantId,
+      clientId,
+      paymentId,
     );
   }
 
@@ -805,6 +854,45 @@ export class CompaniesController {
     return this.notificationsService.getFeed(tenantId, query, user);
   }
 
+  @Get(':companyId/data-import/uniqueness-snapshot')
+  @ApiOperation({
+    summary:
+      'Claves normalizadas para validar duplicados en importación (sin catálogos completos)',
+  })
+  async dataImportUniquenessSnapshot(
+    @Param('companyId', ParseIntPipe) companyId: number,
+    @LoggedUser() user: AuthUser,
+  ) {
+    assertModuleWrite(user, APP_MODULE_CODES.USERS);
+    const tenantId = await this.companiesService.assertAccessAndResolve(
+      user,
+      companyId,
+    );
+    return this.dataImportUniqueness.buildSnapshot(tenantId);
+  }
+
+  @Get(':companyId/dashboard/upcoming-payments')
+  @ApiOperation({
+    summary: 'Cuotas programadas pendientes (widget dashboard)',
+  })
+  async dashboardUpcomingPayments(
+    @Param('companyId', ParseIntPipe) companyId: number,
+    @LoggedUser() user: AuthUser,
+    @Query('from') from: string,
+    @Query('to') to: string,
+  ) {
+    assertModuleRead(user, APP_MODULE_CODES.DASHBOARD);
+    const tenantId = await this.companiesService.assertAccessAndResolve(
+      user,
+      companyId,
+    );
+    return this.dashboardService.getUpcomingPayments(
+      tenantId,
+      from?.trim(),
+      to?.trim(),
+    );
+  }
+
   @Get(':companyId/dashboard/summary')
   @ApiOperation({
     summary:
@@ -837,6 +925,24 @@ export class CompaniesController {
       companyId,
     );
     return this.dashboardService.getInsights(tenantId);
+  }
+
+  @Get(':companyId/reports/balance/collection-activity')
+  @ApiOperation({
+    summary:
+      'Actividad diaria de cobros y abonos (libro trip_client_payments; uso dashboard)',
+  })
+  async reportsBalanceCollectionActivity(
+    @Param('companyId', ParseIntPipe) companyId: number,
+    @LoggedUser() user: AuthUser,
+    @Query() query: ReportsGeneralQueryDto,
+  ) {
+    assertModuleRead(user, APP_MODULE_CODES.REPORTS);
+    const tenantId = await this.companiesService.assertAccessAndResolve(
+      user,
+      companyId,
+    );
+    return this.reportsService.getBalanceCollectionActivity(tenantId, query);
   }
 
   @Get(':companyId/reports/balance')

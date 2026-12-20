@@ -30,6 +30,10 @@ export class Operator {
   @Column()
   name: string;
 
+  /** Apodo operativo (tablas / monitoreo); distinto del nombre legal. */
+  @Column({ type: 'varchar', nullable: true })
+  alias?: string | null;
+
   @Column({ name: 'photo_data_url', type: 'text', nullable: true })
   photoDataUrl?: string;
 

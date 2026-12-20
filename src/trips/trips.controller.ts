@@ -188,11 +188,18 @@ export class TripsController {
   async setClientCollected(
     @Param('tripId', ParseIntPipe) tripId: number,
     @Body('collected') collected: boolean,
+    @Body('collectedAt') collectedAt: string | undefined,
     @LoggedUser() user: AuthUser,
   ) {
     assertModuleWrite(user, APP_MODULE_CODES.TRIPS);
     const companyId = await this.tenantContext.resolveInternalIdFromAuthUser(user);
-    return this.service.setClientCollected(companyId, tripId, collected, user);
+    return this.service.setClientCollected(
+      companyId,
+      tripId,
+      collected,
+      user,
+      collectedAt,
+    );
   }
 
   @Post(':tripId/documents')

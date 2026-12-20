@@ -10,6 +10,7 @@ import {
   buildUnitOperationalId,
   buildEquipmentOperationalId,
 } from 'src/common/utils/unit-operational-id.util';
+import { resolveOperatorTableLabel } from 'src/common/utils/operator-display-name.util';
 
 export type TripResponse = Record<string, unknown>;
 
@@ -42,9 +43,16 @@ export type MapTripToResponseOptions = {
   containers?: TripContainerResponseSlot[];
 };
 
-function resolveOperatorDisplayName(trip: Trip): string | undefined {
+function resolveOperatorLegalName(trip: Trip): string | undefined {
   const joined = trip.operator?.name?.trim();
   return joined || undefined;
+}
+
+function resolveOperatorTableDisplayName(trip: Trip): string | undefined {
+  if (!trip.operator) {
+    return undefined;
+  }
+  return resolveOperatorTableLabel(trip.operator);
 }
 
 function resolveUnitDisplayCode(trip: Trip): string | undefined {
@@ -95,7 +103,9 @@ export function mapTripToResponse(
     clientId: trip.client?.id ?? trip.clientId ?? '',
     unitId: trip.unitId ?? trip.unit?.id ?? '',
     operatorId: trip.operator?.id ?? trip.operatorId ?? '',
-    operatorName: resolveOperatorDisplayName(trip),
+    operatorName: list
+      ? resolveOperatorTableDisplayName(trip)
+      : resolveOperatorLegalName(trip),
     unitOperationalCode: resolveUnitDisplayCode(trip),
     unitPlate: list ? undefined : trip.unit?.plate?.trim() || null,
     equipmentPlates: list ? undefined : equipmentPlates,
@@ -134,12 +144,12 @@ export function mapTripToResponse(
               containerNumber: row.containerNumber?.trim() || null,
             })) ?? [],
         }),
-    cargoDescription: trip.cargoDescription,
-    loadDate: trip.loadDate?.toISOString() ?? null,
-    loadPlace: trip.loadPlace ?? null,
-    emptyDeliveryAt: trip.emptyDeliveryAt?.toISOString() ?? null,
-    emptyDeliveryPlace: trip.emptyDeliveryPlace ?? null,
-    approximateWeightTons: trip.approximateWeightTons,
+    cargoDescription: list ? undefined : trip.cargoDescription,
+    loadDate: list ? undefined : trip.loadDate?.toISOString() ?? null,
+    loadPlace: list ? undefined : trip.loadPlace ?? null,
+    emptyDeliveryAt: list ? undefined : trip.emptyDeliveryAt?.toISOString() ?? null,
+    emptyDeliveryPlace: list ? undefined : trip.emptyDeliveryPlace ?? null,
+    approximateWeightTons: list ? undefined : trip.approximateWeightTons,
     equipment: equipmentLabels,
     equipmentIds: equipmentPublicIds,
     departureAt: exposedActual.departureAt?.toISOString() ?? null,
@@ -150,15 +160,19 @@ export function mapTripToResponse(
       ? trip.hasIncident === true
       : tripHasMarkedIncidents(trip.incidents),
     incidents: mappedIncidents,
-    routeDistanceKm: trip.routeDistanceKm ? Number(trip.routeDistanceKm) : null,
-    maneuverKind: trip.maneuverKind,
-    originPostalCode: trip.originPostalCode,
-    originCityMunicipality: trip.originCityMunicipality,
-    originLocality: trip.originLocality,
+    routeDistanceKm: list
+      ? undefined
+      : trip.routeDistanceKm
+        ? Number(trip.routeDistanceKm)
+        : null,
+    maneuverKind: list ? undefined : trip.maneuverKind,
+    originPostalCode: list ? undefined : trip.originPostalCode,
+    originCityMunicipality: list ? undefined : trip.originCityMunicipality,
+    originLocality: list ? undefined : trip.originLocality,
     destinationPostalCode: trip.destinationPostalCode,
     destinationCityMunicipality: trip.destinationCityMunicipality,
     destinationLocality: trip.destinationLocality,
-    destinationRateId: trip.destinationRateId ?? null,
+    destinationRateId: list ? undefined : trip.destinationRateId ?? null,
     destinationRateSummary: list
       ? undefined
       : options?.drawerDisplay?.destinationRateSummary ?? null,
@@ -168,18 +182,18 @@ export function mapTripToResponse(
     originOperationalCenterLabel: list
       ? undefined
       : options?.drawerDisplay?.originOperationalCenterLabel ?? null,
-    dieselLiters: trip.dieselLiters?.toString(),
-    dieselAmount: trip.dieselAmount?.toString(),
-    casetasAmount: trip.casetasAmount?.toString(),
-    operatorQuota: trip.operatorQuota?.toString(),
-    perDiemAmount: trip.perDiemAmount?.toString(),
-    clientCharge: trip.clientCharge?.toString(),
-    paymentMethod: trip.paymentMethod,
-    requiresInvoice: trip.requiresInvoice,
+    dieselLiters: list ? undefined : trip.dieselLiters?.toString(),
+    dieselAmount: list ? undefined : trip.dieselAmount?.toString(),
+    casetasAmount: list ? undefined : trip.casetasAmount?.toString(),
+    operatorQuota: list ? undefined : trip.operatorQuota?.toString(),
+    perDiemAmount: list ? undefined : trip.perDiemAmount?.toString(),
+    clientCharge: list ? undefined : trip.clientCharge?.toString(),
+    paymentMethod: list ? undefined : trip.paymentMethod,
+    requiresInvoice: list ? undefined : trip.requiresInvoice,
     hasClientBilling: trip.hasClientBilling,
     falseManeuver: trip.falseManeuver,
-    cancellationNote: trip.cancellationNote,
-    clientCollectedAt: trip.clientCollectedAt?.toISOString() ?? null,
+    cancellationNote: list ? undefined : trip.cancellationNote,
+    clientCollectedAt: list ? undefined : trip.clientCollectedAt?.toISOString() ?? null,
     tripDocuments: list
       ? []
       : (trip.documents ?? [])
@@ -230,7 +244,7 @@ export type TripExpenseRelationsResponse = {
 export function mapTripExpenseRelationsResponse(input: {
   trip: Pick<Trip, 'id' | 'maneuverCode' | 'unitId' | 'operatorId' | 'tripEquipment'>;
   unit: Pick<Unit, 'id' | 'plate' | 'trailerBrandAbbr' | 'trailerYear'> | null;
-  operator: Pick<Operator, 'id' | 'name'> | null;
+  operator: Pick<Operator, 'id' | 'name' | 'alias'> | null;
   equipment: Array<
     Pick<Equipment, 'id' | 'plate' | 'trailerBrandAbbr' | 'trailerYear'>
   >;
@@ -251,7 +265,9 @@ export function mapTripExpenseRelationsResponse(input: {
     unitId: input.unit?.id ?? input.trip.unitId ?? null,
     operatorId: input.operator?.id ?? input.trip.operatorId ?? null,
     equipmentIds,
-    operatorName: input.operator?.name?.trim() || null,
+    operatorName: input.operator
+      ? resolveOperatorTableLabel(input.operator) ?? null
+      : null,
     unitOperationalCode: input.unit
       ? buildUnitOperationalId(input.unit)
       : null,

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
-# Borra TODO dato operativo + invitation_codes. Deja esquema y migrations_list.
-# Tras el wipe, un deploy de API vuelve a insertar códigos beta (migrate.ts ON CONFLICT DO NOTHING).
+# Borra tenants (TRUNCATE companies CASCADE): viajes, gastos ledger, comercial, flota, etc.
+# NO toca: toll_plazas, toll_plaza_global_aliases, invitation_codes, fuel_prices (catálogo/cache).
+# toll_plaza_aliases (por empresa) sí se pierde con companies.
+#
+# Esquema desde cero: CONFIRM_DB_FRESH=yes npm run db:fresh
+# Local + volumen Docker: CONFIRM_DB_FRESH=yes npm run db:fresh-local
 #
 #   CONFIRM_PRD_WIPE=yes npm run db:prd-wipe-tenants
 set -euo pipefail
@@ -35,15 +39,14 @@ run_psql() {
   fi
 }
 
-echo "==> PRD wipe total (estructura intacta)"
+echo "==> Wipe tenants (casetas globales + códigos de invitación se conservan)"
 run_psql <<'SQL'
 BEGIN;
 
 TRUNCATE terminalops.refresh_tokens RESTART IDENTITY;
-TRUNCATE terminalops.invitation_codes RESTART IDENTITY CASCADE;
 TRUNCATE terminalops.companies RESTART IDENTITY CASCADE;
 
 COMMIT;
 SQL
 
-echo "==> Listo. Vacía S3 si aplica. Redeploy API para re-sembrar invitation_codes (migrate.ts)."
+echo "==> Listo. Vacía S3 si aplica. invitation_codes Pro/Básico no se truncaron."

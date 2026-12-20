@@ -45,6 +45,14 @@ import {
   estimateTireWearMxn,
   parseApproxWeightTons,
 } from './reports-fleet-tire-wear.util';
+import {
+  resolveTripSchema,
+  sqlBillableTripCondition,
+  sqlTripClientCharge,
+  sqlTripClientReceivableFromJoin,
+  sqlTripIncomeEventLabel,
+  sqlTripPaidByTripCte,
+} from 'src/clients/utils/trip-client-collection-sql.util';
 
 function parseMoneySum(raw: string | number | null | undefined): number {
   if (raw == null || !String(raw).trim()) {
@@ -184,6 +192,28 @@ export class ReportsService {
     private readonly maintenanceEntriesRepo: Repository<FleetMaintenanceEntry>,
     private readonly fleetOverview: FleetOverviewService,
   ) {}
+
+  private tripsSchema(): string {
+    return resolveTripSchema(this.tripsRepo.metadata.schema);
+  }
+
+  /** Solo ingresos por cobro/abono (dashboard; evita calcular el reporte balance completo). */
+  async getBalanceCollectionActivity(
+    companyId: number,
+    query: ReportsGeneralQueryDto,
+  ): Promise<{ dailyActivity: ReportsBalanceDailyActivityDayDto[] }> {
+    const scope = parseReportsScope(companyId, query);
+    const incomeEventRows = await this.queryDailyIncomeEvents(scope);
+    const dailyActivity = this.buildDailyActivity(
+      incomeEventRows,
+      [],
+      [],
+      [],
+      scope.from,
+      scope.to,
+    );
+    return { dailyActivity };
+  }
 
   async getBalance(
     companyId: number,
@@ -381,12 +411,10 @@ export class ReportsService {
   }> {
     const filter = tripScopeSql('trip', scope, 4);
     const params = [scope.companyId, scope.from, scope.to, ...filter.params];
-    const schema = this.tripsRepo.metadata.schema;
-    const collectedPeriod = occurredInOperationalPeriod(
-      'trip.client_collected_at',
-      '$2',
-      '$3',
-    );
+    const schema = this.tripsSchema();
+    const billable = this.billableTripCondition('trip');
+    const receivableExpr = sqlTripClientReceivableFromJoin('trip', 'tp');
+    const collectedPeriod = occurredInOperationalPeriod('p.paid_at', '$2', '$3');
     const completedPeriod = occurredInOperationalPeriod(
       'trip.completed_at',
       '$2',
@@ -396,15 +424,21 @@ export class ReportsService {
     return this.tripsRepo
       .query(
         `
+      WITH ${sqlTripPaidByTripCte(schema, '$1')}
       SELECT
-        COALESCE(SUM(trip.client_charge) FILTER (
-          WHERE ${this.billableTripCondition('trip')}
-            AND trip.client_collected_at IS NOT NULL
+        COALESCE((
+          SELECT SUM(p.amount)::float
+          FROM ${schema}.trip_client_payments p
+          INNER JOIN ${schema}.trips trip ON trip.id = p.trip_id
+            AND trip.company_id = p.company_id
+          WHERE trip.company_id = $1
+            AND trip.deleted_at IS NULL
+            AND ${billable}
             AND ${collectedPeriod}
+            ${filter.sql}
         ), 0)::float AS collected,
-        COALESCE(SUM(trip.client_charge) FILTER (
-          WHERE ${this.billableTripCondition('trip')}
-            AND trip.client_collected_at IS NULL
+        COALESCE(SUM(${receivableExpr}) FILTER (
+          WHERE ${billable}
         ), 0)::float AS receivable,
         COALESCE(SUM(trip.client_charge) FILTER (
           WHERE trip.status = 'completed'
@@ -412,6 +446,7 @@ export class ReportsService {
             AND ${completedPeriod}
         ), 0)::float AS accrued
       FROM ${schema}.trips trip
+      LEFT JOIN trip_paid tp ON tp.trip_id = trip.id
       WHERE trip.company_id = $1
         AND trip.deleted_at IS NULL
         ${filter.sql}
@@ -643,7 +678,12 @@ export class ReportsService {
   }
 
   private buildDailyActivity(
-    incomeRows: Array<{ date: string; label: string; amount: string }>,
+    incomeRows: Array<{
+      date: string;
+      label: string;
+      amount: string;
+      income_subtype?: string;
+    }>,
     expenseRows: Array<{ date: string; label: string; amount: string }>,
     receivableRows: Array<{ date: string; label: string; amount: string }>,
     payableRows: Array<{ date: string; label: string; amount: string }>,
@@ -664,11 +704,16 @@ export class ReportsService {
     for (const row of incomeRows) {
       const date = String(row.date ?? '').slice(0, 10);
       if (!date) continue;
-      ensure(date).push({
+      const event: ReportsBalanceDailyActivityEventDto = {
         kind: 'income',
         label: String(row.label ?? 'Ingreso'),
         amount: Math.round(parseMoneySum(row.amount) * 100) / 100,
-      });
+      };
+      const subtype = row.income_subtype?.trim();
+      if (subtype === 'installment' || subtype === 'settlement') {
+        event.incomeSubtype = subtype;
+      }
+      ensure(date).push(event);
     }
 
     for (const row of expenseRows) {
@@ -739,32 +784,42 @@ export class ReportsService {
 
   private queryDailyIncomeEvents(
     scope: ReportsScope,
-  ): Promise<Array<{ date: string; label: string; amount: string }>> {
+  ): Promise<
+    Array<{ date: string; label: string; amount: string; income_subtype?: string }>
+  > {
     const filter = tripScopeSql('trip', scope, 4);
     const params = [scope.companyId, scope.from, scope.to, ...filter.params];
-    const schema = this.tripsRepo.metadata.schema;
+    const schema = this.tripsSchema();
+    const billable = this.billableTripCondition('trip');
+    const charge = sqlTripClientCharge('trip');
+    const labelBase = sqlTripIncomeEventLabel('trip');
+    const collectedPeriod = occurredInOperationalPeriod('p.paid_at', '$2', '$3');
 
     return this.tripsRepo.query(
       `
       SELECT
-        to_char((trip.client_collected_at AT TIME ZONE '${OPERATIONAL_TZ}')::date, 'YYYY-MM-DD') AS date,
+        to_char((p.paid_at AT TIME ZONE '${OPERATIONAL_TZ}')::date, 'YYYY-MM-DD') AS date,
         CONCAT(
-          COALESCE(NULLIF(TRIM(trip.client_name), ''), 'Sin cliente'),
+          ${labelBase},
           CASE
-            WHEN NULLIF(TRIM(trip.maneuver_code), '') IS NOT NULL
-            THEN CONCAT(' · ', TRIM(trip.maneuver_code))
+            WHEN p.amount::float < (${charge}) - 0.004 THEN ' · abono'
             ELSE ''
           END
         ) AS label,
-        trip.client_charge::float AS amount
-      FROM ${schema}.trips trip
+        p.amount::float AS amount,
+        CASE
+          WHEN p.amount::float < (${charge}) - 0.004 THEN 'installment'
+          ELSE 'settlement'
+        END AS income_subtype
+      FROM ${schema}.trip_client_payments p
+      INNER JOIN ${schema}.trips trip ON trip.id = p.trip_id
+        AND trip.company_id = p.company_id
       WHERE trip.company_id = $1
         AND trip.deleted_at IS NULL
-        AND ${this.billableTripCondition('trip')}
-        AND trip.client_collected_at IS NOT NULL
-        AND (trip.client_collected_at AT TIME ZONE '${OPERATIONAL_TZ}')::date BETWEEN $2::date AND $3::date
+        AND ${billable}
+        AND ${collectedPeriod}
         ${filter.sql}
-      ORDER BY trip.client_collected_at ASC, trip.id ASC
+      ORDER BY p.paid_at ASC, p.id ASC
       `,
       params,
     );
@@ -802,29 +857,26 @@ export class ReportsService {
   ): Promise<Array<{ date: string; label: string; amount: string }>> {
     const filter = tripScopeSql('trip', scope, 4);
     const params = [scope.companyId, scope.from, scope.to, ...filter.params];
-    const schema = this.tripsRepo.metadata.schema;
+    const schema = this.tripsSchema();
+    const receivableExpr = sqlTripClientReceivableFromJoin('trip', 'tp');
+    const labelBase = sqlTripIncomeEventLabel('trip');
 
     return this.tripsRepo.query(
       `
+      WITH ${sqlTripPaidByTripCte(schema, '$1')}
       SELECT
         to_char(
           ((trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date + trip.credit_days),
           'YYYY-MM-DD'
         ) AS date,
-        CONCAT(
-          COALESCE(NULLIF(TRIM(trip.client_name), ''), 'Sin cliente'),
-          CASE
-            WHEN NULLIF(TRIM(trip.maneuver_code), '') IS NOT NULL
-            THEN CONCAT(' · ', TRIM(trip.maneuver_code))
-            ELSE ''
-          END
-        ) AS label,
-        trip.client_charge::float AS amount
+        ${labelBase} AS label,
+        (${receivableExpr})::float AS amount
       FROM ${schema}.trips trip
+      LEFT JOIN trip_paid tp ON tp.trip_id = trip.id
       WHERE trip.company_id = $1
         AND trip.deleted_at IS NULL
         AND ${this.billableTripCondition('trip')}
-        AND trip.client_collected_at IS NULL
+        AND (${receivableExpr}) > 0.004
         AND trip.completed_at IS NOT NULL
         AND ((trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date + trip.credit_days)
             BETWEEN $2::date AND $3::date
@@ -1499,44 +1551,7 @@ export class ReportsService {
   }
 
   private billableTripCondition(alias = 'trip'): string {
-    return `(
-      (
-        ${alias}.status = 'completed'
-        AND ${alias}.completed_at IS NOT NULL
-      )
-      OR (
-        ${alias}.status = 'cancelled'
-        AND ${alias}.false_maneuver = true
-      )
-    )
-    AND COALESCE(${alias}.has_client_billing, true) = true
-    AND COALESCE(${alias}.client_charge, 0) > 0`;
-  }
-
-  private sumCollectedInPeriod(
-    scope: ReportsScope,
-  ): Promise<{ sum: string } | undefined> {
-    const qb = this.tripsRepo
-      .createQueryBuilder('trip')
-      .select('COALESCE(SUM(trip.client_charge), 0)', 'sum')
-      .where(this.billableTripCondition('trip'))
-      .andWhere('trip.client_collected_at IS NOT NULL')
-      .andWhere(
-        `(trip.client_collected_at AT TIME ZONE '${OPERATIONAL_TZ}')::date BETWEEN :from AND :to`,
-        { from: scope.from, to: scope.to },
-      );
-    return this.applyTripScope(qb, scope).getRawOne<{ sum: string }>();
-  }
-
-  private sumReceivableOpen(
-    scope: ReportsScope,
-  ): Promise<{ sum: string } | undefined> {
-    const qb = this.tripsRepo
-      .createQueryBuilder('trip')
-      .select('COALESCE(SUM(trip.client_charge), 0)', 'sum')
-      .where(this.billableTripCondition('trip'))
-      .andWhere('trip.client_collected_at IS NULL');
-    return this.applyTripScope(qb, scope).getRawOne<{ sum: string }>();
+    return sqlBillableTripCondition(alias);
   }
 
   private sumProvisions(
@@ -1567,12 +1582,15 @@ export class ReportsService {
   > {
     const filter = tripScopeSql('trip', scope, 2);
     const params = [scope.companyId, ...filter.params];
+    const schema = this.tripsSchema();
+    const receivableExpr = sqlTripClientReceivableFromJoin('trip', 'tp');
 
     return this.tripsRepo.query(
       `
+      WITH ${sqlTripPaidByTripCte(schema, '$1')}
       SELECT
         COALESCE(NULLIF(TRIM(trip.client_name), ''), 'Sin cliente') AS client_name,
-        COALESCE(SUM(trip.client_charge), 0)::float AS amount,
+        COALESCE(SUM(${receivableExpr}), 0)::float AS amount,
         COUNT(*)::int AS trip_count,
         MIN(
           CASE
@@ -1581,14 +1599,15 @@ export class ReportsService {
             ELSE NULL
           END
         )::text AS next_due
-      FROM ${this.tripsRepo.metadata.schema}.trips trip
+      FROM ${schema}.trips trip
+      LEFT JOIN trip_paid tp ON tp.trip_id = trip.id
       WHERE trip.company_id = $1
           AND trip.deleted_at IS NULL
         AND ${this.billableTripCondition('trip')}
-        AND trip.client_collected_at IS NULL
+        AND (${receivableExpr}) > 0.004
         ${filter.sql}
       GROUP BY trip.client_id, trip.client_name
-      HAVING COALESCE(SUM(trip.client_charge), 0) > 0
+      HAVING COALESCE(SUM(${receivableExpr}), 0) > 0
       ORDER BY amount DESC
       LIMIT 8
       `,
@@ -1604,21 +1623,24 @@ export class ReportsService {
     const filter = tripScopeSql('trip', scope, 4);
     const params = [scope.companyId, scope.from, scope.to, ...filter.params];
 
+    const schema = this.tripsSchema();
+    const collectedPeriod = occurredInOperationalPeriod('p.paid_at', '$2', '$3');
     return this.tripsRepo.query(
       `
       SELECT
         COALESCE(NULLIF(TRIM(trip.client_name), ''), 'Sin cliente') AS client_name,
-        COALESCE(SUM(trip.client_charge), 0)::float AS amount,
-        COUNT(*)::int AS trip_count
-      FROM ${this.tripsRepo.metadata.schema}.trips trip
+        COALESCE(SUM(p.amount), 0)::float AS amount,
+        COUNT(p.id)::int AS trip_count
+      FROM ${schema}.trip_client_payments p
+      INNER JOIN ${schema}.trips trip ON trip.id = p.trip_id
+        AND trip.company_id = p.company_id
       WHERE trip.company_id = $1
           AND trip.deleted_at IS NULL
         AND ${this.billableTripCondition('trip')}
-        AND trip.client_collected_at IS NOT NULL
-        AND (trip.client_collected_at AT TIME ZONE '${OPERATIONAL_TZ}')::date BETWEEN $2::date AND $3::date
+        AND ${collectedPeriod}
         ${filter.sql}
       GROUP BY trip.client_id, trip.client_name
-      HAVING COALESCE(SUM(trip.client_charge), 0) > 0
+      HAVING COALESCE(SUM(p.amount), 0) > 0
       ORDER BY amount DESC
       LIMIT 8
       `,

@@ -1,4 +1,6 @@
 import {
+  isInTripMilestoneAheadWindow,
+  isInTripMilestoneDueWindow,
   isInTripMilestoneReminderWindow,
   tripMilestoneReminderDedupeKey,
   tripMilestoneRemindersDue,
@@ -20,65 +22,97 @@ function tripFixture(partial: Partial<Trip>): Trip {
 }
 
 describe('trip-milestone-reminder.util', () => {
-  it('fires from T-1h until the event (retries until due is recorded)', () => {
+  it('fires ahead from T-1h until the event instant', () => {
     const eventAt = new Date('2026-11-23T17:00:00.000Z');
     expect(
-      isInTripMilestoneReminderWindow(
+      isInTripMilestoneAheadWindow(
         eventAt,
         new Date('2026-11-23T16:00:00.000Z').getTime(),
       ),
     ).toBe(true);
     expect(
-      isInTripMilestoneReminderWindow(
-        eventAt,
-        new Date('2026-11-23T16:01:30.000Z').getTime(),
-      ),
-    ).toBe(true);
-    expect(
-      isInTripMilestoneReminderWindow(
-        eventAt,
-        new Date('2026-11-23T16:30:00.000Z').getTime(),
-      ),
-    ).toBe(true);
-    expect(
-      isInTripMilestoneReminderWindow(
+      isInTripMilestoneAheadWindow(
         eventAt,
         new Date('2026-11-23T16:59:59.000Z').getTime(),
       ),
     ).toBe(true);
     expect(
-      isInTripMilestoneReminderWindow(
+      isInTripMilestoneAheadWindow(
         eventAt,
         new Date('2026-11-23T15:59:59.000Z').getTime(),
       ),
     ).toBe(false);
     expect(
-      isInTripMilestoneReminderWindow(
+      isInTripMilestoneAheadWindow(
         eventAt,
         new Date('2026-11-23T17:00:00.000Z').getTime(),
       ),
     ).toBe(false);
-  });
-
-  it('still fires when the schedule is shortened inside the last hour', () => {
-    // Event moved to 30 minutes from "now"; T−1h already passed → due now.
-    const rescheduledAt = new Date('2026-11-23T16:30:00.000Z');
-    const nowMs = new Date('2026-11-23T16:00:00.000Z').getTime();
-    expect(isInTripMilestoneReminderWindow(rescheduledAt, nowMs)).toBe(true);
-  });
-
-  it('emits load reminder for scheduled trip at T-1h', () => {
-    const loadAt = new Date('2026-11-23T17:00:00.000Z');
-    const nowMs = new Date('2026-11-23T16:00:30.000Z').getTime();
-    const trip = tripFixture({ loadDate: loadAt });
-    const due = tripMilestoneRemindersDue(trip, nowMs);
-    expect(due.map((d) => d.milestone)).toContain('load');
-    expect(due.find((d) => d.milestone === 'load')?.dedupeKey).toBe(
-      tripMilestoneReminderDedupeKey(1, 'load', loadAt.toISOString()),
+    expect(isInTripMilestoneReminderWindow(eventAt, eventAt.getTime())).toBe(
+      false,
     );
   });
 
-  it('emits the five operative milestones when each is due', () => {
+  it('fires due in a short catch-up window after the scheduled instant', () => {
+    const eventAt = new Date('2026-11-23T17:00:00.000Z');
+    expect(
+      isInTripMilestoneDueWindow(
+        eventAt,
+        new Date('2026-11-23T16:59:59.000Z').getTime(),
+      ),
+    ).toBe(false);
+    expect(
+      isInTripMilestoneDueWindow(
+        eventAt,
+        new Date('2026-11-23T17:00:00.000Z').getTime(),
+      ),
+    ).toBe(true);
+    expect(
+      isInTripMilestoneDueWindow(
+        eventAt,
+        new Date('2026-11-23T17:04:00.000Z').getTime(),
+      ),
+    ).toBe(true);
+    expect(
+      isInTripMilestoneDueWindow(
+        eventAt,
+        new Date('2026-11-23T17:06:00.000Z').getTime(),
+      ),
+    ).toBe(false);
+  });
+
+  it('still fires ahead when the schedule is shortened inside the last hour', () => {
+    const rescheduledAt = new Date('2026-11-23T16:30:00.000Z');
+    const nowMs = new Date('2026-11-23T16:00:00.000Z').getTime();
+    expect(isInTripMilestoneAheadWindow(rescheduledAt, nowMs)).toBe(true);
+  });
+
+  it('emits load ahead reminder for scheduled trip at T-1h', () => {
+    const loadAt = new Date('2026-11-23T17:00:00.000Z');
+    const nowMs = new Date('2026-11-23T16:00:30.000Z').getTime();
+    const trip = tripFixture({ loadDate: loadAt, loadPlace: 'SSA' });
+    const due = tripMilestoneRemindersDue(trip, nowMs);
+    expect(due.map((d) => [d.milestone, d.phase])).toContainEqual(['load', 'ahead']);
+    expect(due.find((d) => d.milestone === 'load')?.title).toContain('SSA');
+    expect(due.find((d) => d.milestone === 'load')?.dedupeKey).toBe(
+      tripMilestoneReminderDedupeKey(1, 'load', 'ahead', loadAt.toISOString()),
+    );
+  });
+
+  it('emits due reminder at the scheduled instant', () => {
+    const loadAt = new Date('2026-11-23T17:00:00.000Z');
+    const nowMs = new Date('2026-11-23T17:05:00.000Z').getTime();
+    const trip = tripFixture({ loadDate: loadAt });
+    const due = tripMilestoneRemindersDue(trip, nowMs);
+    expect(due.some((d) => d.milestone === 'load' && d.phase === 'due')).toBe(
+      true,
+    );
+    expect(due.some((d) => d.milestone === 'load' && d.phase === 'ahead')).toBe(
+      false,
+    );
+  });
+
+  it('emits the five operative milestones when each is in ahead window', () => {
     const at = new Date('2026-11-23T18:00:00.000Z');
     const nowMs = new Date('2026-11-23T17:00:00.000Z').getTime();
     const trip = tripFixture({
@@ -97,13 +131,23 @@ describe('trip-milestone-reminder.util', () => {
     );
   });
 
-  it('uses a new dedupe key when the scheduled time changes', () => {
+  it('uses distinct dedupe keys for ahead vs due and when the time changes', () => {
     const first = new Date('2026-11-23T18:00:00.000Z');
     const second = new Date('2026-11-23T19:30:00.000Z');
     expect(
-      tripMilestoneReminderDedupeKey(9, 'arrival', first.toISOString()),
+      tripMilestoneReminderDedupeKey(9, 'arrival', 'ahead', first.toISOString()),
     ).not.toBe(
-      tripMilestoneReminderDedupeKey(9, 'arrival', second.toISOString()),
+      tripMilestoneReminderDedupeKey(9, 'arrival', 'due', first.toISOString()),
+    );
+    expect(
+      tripMilestoneReminderDedupeKey(9, 'arrival', 'ahead', first.toISOString()),
+    ).not.toBe(
+      tripMilestoneReminderDedupeKey(
+        9,
+        'arrival',
+        'ahead',
+        second.toISOString(),
+      ),
     );
   });
 
@@ -118,16 +162,6 @@ describe('trip-milestone-reminder.util', () => {
     expect(tripMilestoneRemindersDue(trip, nowMs)).toEqual([]);
   });
 
-  it('skips completed trips', () => {
-    const at = new Date('2026-11-23T18:00:00.000Z');
-    const nowMs = new Date('2026-11-23T17:00:00.000Z').getTime();
-    const trip = tripFixture({
-      status: 'completed',
-      plannedArrivalAt: at,
-    });
-    expect(tripMilestoneRemindersDue(trip, nowMs)).toEqual([]);
-  });
-
   it('requires empty delivery place before reminding', () => {
     const at = new Date('2026-11-23T18:00:00.000Z');
     const nowMs = new Date('2026-11-23T17:00:00.000Z').getTime();
@@ -138,5 +172,14 @@ describe('trip-milestone-reminder.util', () => {
     expect(
       tripMilestoneRemindersDue(withoutPlace, nowMs).map((d) => d.milestone),
     ).not.toContain('empty_delivery');
+  });
+
+  it('allows load reminder while in_transit', () => {
+    const loadAt = new Date('2026-11-23T18:00:00.000Z');
+    const nowMs = new Date('2026-11-23T17:00:00.000Z').getTime();
+    const trip = tripFixture({ status: 'in_transit', loadDate: loadAt });
+    expect(
+      tripMilestoneRemindersDue(trip, nowMs).some((d) => d.milestone === 'load'),
+    ).toBe(true);
   });
 });

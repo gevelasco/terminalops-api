@@ -11,6 +11,7 @@ import {
   canReadModule,
   resolveStaffModuleGrants,
 } from 'src/common/utils/module-permission.util';
+import { moduleForNotificationEntity } from 'src/notifications/notification-access.util';
 import {
   notificationModuleForFeedItem,
   resolveAllowedModulesForAuthUser,
@@ -129,30 +130,30 @@ export class ActivityPushFanoutService {
 
   private userShouldReceive(
     user: AppUser,
-    moduleCode: string | null,
+    _moduleCode: string | null,
     feedItem: { kind: string; entityType: string },
   ): boolean {
     const authLike = this.toAuthLike(user);
     const allowed = resolveAllowedModulesForAuthUser(authLike);
-    if (
-      moduleCode &&
-      !canReadModule(
-        authLike.role,
-        authLike.moduleGrants,
-        moduleCode as AppModuleCode,
-      )
-    ) {
-      return false;
-    }
     const enabled = resolveEffectiveNotificationFeedModules(
       user.preferences?.notificationFeedModules ?? null,
       allowed,
     );
-    const itemModule = notificationModuleForFeedItem(feedItem);
+    const itemModule =
+      notificationModuleForFeedItem(feedItem) ??
+      moduleForNotificationEntity(feedItem.entityType);
     if (!itemModule) {
-      // Sin módulo mapeable: solo admin/superadmin (misma idea que canSeeNotificationItem).
       const role = authLike.role.trim().toLowerCase();
       return role === 'superadmin' || role === 'admin';
+    }
+    if (
+      !canReadModule(
+        authLike.role,
+        authLike.moduleGrants,
+        itemModule as AppModuleCode,
+      )
+    ) {
+      return false;
     }
     return enabled.has(itemModule);
   }

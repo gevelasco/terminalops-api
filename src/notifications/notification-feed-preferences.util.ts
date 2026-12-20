@@ -44,7 +44,12 @@ export function normalizeNotificationFeedModulesInput(
 
 export function notificationModuleForFeedKind(kind: string): AppModuleCode | null {
   const k = kind.trim();
-  if (k.startsWith('trip.') || k.startsWith('receivable.')) {
+  if (
+    k.startsWith('trip.') ||
+    k.startsWith('receivable.') ||
+    k.startsWith('bitacora.') ||
+    k.startsWith('incident.')
+  ) {
     return APP_MODULE_CODES.TRIPS;
   }
   if (

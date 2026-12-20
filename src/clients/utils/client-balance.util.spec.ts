@@ -41,6 +41,7 @@ describe('client-balance.util', () => {
       '7',
       trips,
       [],
+      [],
       new Date('2026-06-10T12:00:00.000Z'),
     );
 
@@ -53,6 +54,7 @@ describe('client-balance.util', () => {
     const summary = buildClientBalanceSummary(
       '7',
       [trip({ id: '1', clientId: '7', clientCharge: '5000' })],
+      [],
       [],
       new Date('2026-06-10T12:00:00.000Z'),
     );
@@ -109,5 +111,53 @@ describe('client-balance.util', () => {
 
     expect(summary.directCost).toBe(2500);
     expect(summary.collected).toBe(10000);
+  });
+
+  it('marca abonos y liquidación por pago en el historial del periodo', () => {
+    const trips: ClientBalanceTripRow[] = [
+      trip({
+        id: '1',
+        clientId: '7',
+        clientCharge: '42000',
+        createdAt: '2026-11-01T00:00:00.000Z',
+      }),
+    ];
+    const period = buildClientBalancePeriodSummary(
+      '7',
+      trips,
+      [],
+      '2026-12-01',
+      '2026-12-31',
+      [
+        {
+          id: 'p1',
+          tripId: '1',
+          amount: 10_000,
+          paidAt: '2026-12-10T12:00:00.000Z',
+        },
+        {
+          id: 'p2',
+          tripId: '1',
+          amount: 5_000,
+          paidAt: '2026-12-11T12:00:00.000Z',
+        },
+        {
+          id: 'p3',
+          tripId: '1',
+          amount: 27_000,
+          paidAt: '2026-12-12T12:00:00.000Z',
+        },
+      ],
+    );
+    expect(period.paymentHistory.map((row) => row.paymentKind)).toEqual([
+      'settlement',
+      'installment',
+      'installment',
+    ]);
+    expect(period.paymentHistory.map((row) => row.paymentId)).toEqual([
+      'p3',
+      'p2',
+      'p1',
+    ]);
   });
 });

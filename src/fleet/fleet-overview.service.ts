@@ -6,6 +6,7 @@ import {
   formatCompactTripRouteLabel,
 } from 'src/common/utils/trip-route-label.util';
 import { buildUnitOperationalId } from 'src/common/utils/unit-operational-id.util';
+import { resolveOperatorTableLabel } from 'src/common/utils/operator-display-name.util';
 import { toIsoString } from 'src/common/utils/iso-date.util';
 import { Equipment } from 'src/equipment/entities/equipment.entity';
 import { Company } from 'src/companies/entities/company.entity';
@@ -131,8 +132,10 @@ function resolveConfiguration(
 }
 
 function resolveOperatorDisplayName(trip: Trip): string | undefined {
-  const joined = trip.operator?.name?.trim();
-  return joined || undefined;
+  if (!trip.operator) {
+    return undefined;
+  }
+  return resolveOperatorTableLabel(trip.operator);
 }
 
 function pickActiveTripForUnit(

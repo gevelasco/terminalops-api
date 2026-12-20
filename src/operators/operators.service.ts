@@ -366,6 +366,28 @@ export class OperatorsService {
     );
   }
 
+  private resolveOperatorPaymentPaidAt(raw?: string): Date {
+    const todayYmd = formatOperationalIncurredDateYmd(new Date());
+    const trimmed = raw?.trim();
+    if (!trimmed) {
+      return parseOperationalIncurredAt(todayYmd);
+    }
+    let ymd: string;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      ymd = trimmed;
+    } else {
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException('Fecha de pago inválida.');
+      }
+      ymd = formatOperationalIncurredDateYmd(parsed);
+    }
+    if (ymd > todayYmd) {
+      throw new BadRequestException('La fecha de pago no puede ser futura.');
+    }
+    return parseOperationalIncurredAt(ymd);
+  }
+
   async confirmTripPayment(
     companyId: number,
     operatorId: number,
@@ -373,6 +395,7 @@ export class OperatorsService {
     actor?: AuthUser,
     periodFrom?: string,
     periodTo?: string,
+    paidAtRaw?: string,
   ): Promise<OperatorOperationSummaryDto> {
     const operator = await this.repo.findOne({
       where: { companyId, id: operatorId },
@@ -425,9 +448,7 @@ export class OperatorsService {
           expense.paidAt == null &&
           Number(expense.amount ?? 0) > 0,
       );
-      const paidAt = parseOperationalIncurredAt(
-        formatOperationalIncurredDateYmd(new Date()),
-      );
+      const paidAt = this.resolveOperatorPaymentPaidAt(paidAtRaw);
       if (balance <= 0) {
         if (pending.length === 0) {
           throw new BadRequestException(

@@ -64,6 +64,7 @@ export class OperatorsController {
     @Param('tripId', ParseIntPipe) tripId: number,
     @Query('from') periodFrom: string | undefined,
     @Query('to') periodTo: string | undefined,
+    @Body() body: { paidAt?: string },
     @LoggedUser() user: AuthUser,
   ) {
     assertModuleWrite(user, APP_MODULE_CODES.OPERATORS);
@@ -75,6 +76,7 @@ export class OperatorsController {
       user,
       periodFrom,
       periodTo,
+      body?.paidAt,
     );
   }
 

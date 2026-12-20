@@ -55,6 +55,7 @@ export const EQUIPMENT_USER_MUTABLE_KEYS = [
 /** Campos mutables vía API en `operators` (excluye `status`). */
 export const OPERATOR_USER_MUTABLE_KEYS = [
   'name',
+  'alias',
   'isActive',
   'birthDate',
   'curp',

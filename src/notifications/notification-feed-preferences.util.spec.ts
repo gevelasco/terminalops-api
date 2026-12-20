@@ -29,6 +29,22 @@ describe('notification-feed-preferences.util', () => {
     ).toBe(true);
   });
 
+  it('routes bitacora and incident kinds to trips module', () => {
+    const tripsOnly = new Set(['trips']);
+    expect(
+      feedItemVisibleForNotificationModules(
+        { kind: 'bitacora.message', entityType: 'trip' },
+        tripsOnly,
+      ),
+    ).toBe(true);
+    expect(
+      feedItemVisibleForNotificationModules(
+        { kind: 'incident.reported', entityType: 'trip' },
+        tripsOnly,
+      ),
+    ).toBe(true);
+  });
+
   it('routes destination rate kinds to destination_rates module', () => {
     const clientsOnly = new Set(['clients']);
     const ratesOnly = new Set(['destination_rates']);

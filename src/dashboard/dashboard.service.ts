@@ -16,8 +16,15 @@ import { CompanyOperationConfiguration } from 'src/operation-configurations/enti
 import { Operator } from 'src/operators/entities/operator.entity';
 import { Trip } from 'src/trips/entities/trip.entity';
 import { Unit } from 'src/units/entities/unit.entity';
+import { ExpensesService } from 'src/expenses/expenses.service';
 import type { DashboardInsightsDto } from './dto/dashboard-insights.dto';
 import type { DashboardSummaryDto } from './dto/dashboard-summary.dto';
+import {
+  resolveTripSchema,
+  sqlBillableTripCondition,
+  sqlTripClientReceivableFromJoin,
+  sqlTripPaidByTripCte,
+} from 'src/clients/utils/trip-client-collection-sql.util';
 
 function parseMoneySum(raw: string | null | undefined): number {
   if (raw == null || !String(raw).trim()) {
@@ -92,7 +99,22 @@ export class DashboardService {
     private readonly companiesRepo: Repository<Company>,
     private readonly fuelPriceService: FuelPriceService,
     private readonly tripLifecycle: TripLifecycleService,
+    private readonly expensesService: ExpensesService,
   ) {}
+
+  /** Cuotas programadas pendientes (widget dashboard; sin calendario completo). */
+  async getUpcomingPayments(
+    companyId: number,
+    from: string,
+    to: string,
+  ): Promise<{ items: unknown[] }> {
+    const { items } = await this.expensesService.getPaymentDueItemsForNotifications(
+      companyId,
+      from,
+      to,
+    );
+    return { items };
+  }
 
   async getSummary(companyId: number): Promise<DashboardSummaryDto> {
     this.tripLifecycle.kickCompanyLifecycleFresh(companyId);
@@ -159,22 +181,7 @@ export class DashboardService {
         .andWhere('trip.status = :status', { status: 'scheduled' })
         .andWhere('trip.planned_departure_at >= NOW()')
         .getRawOne<{ nextAt: Date | null }>(),
-      this.tripsRepo
-        .createQueryBuilder('trip')
-        .select(
-          `COALESCE(SUM(CASE WHEN trip.client_collected_at IS NOT NULL THEN trip.client_charge ELSE 0 END), 0)`,
-          'collected',
-        )
-        .addSelect(
-          `COALESCE(SUM(CASE WHEN trip.client_collected_at IS NULL THEN trip.client_charge ELSE 0 END), 0)`,
-          'receivable',
-        )
-        .where('trip.companyId = :companyId', { companyId })
-        .andWhere('trip.deleted_at IS NULL')
-        .andWhere('trip.status = :status', { status: 'completed' })
-        .andWhere('trip.completed_at IS NOT NULL')
-        .andWhere(todaySql('trip.completed_at'))
-        .getRawOne<{ collected: string; receivable: string }>(),
+      this.queryTodayClientCollectionSplit(companyId, todaySql),
       this.tripsRepo
         .createQueryBuilder('trip')
         .where('trip.companyId = :companyId', { companyId })
@@ -208,16 +215,12 @@ export class DashboardService {
       }),
     ]);
 
-    const revenue =
-      Math.round(
-        (parseMoneySum(revenueSplitRow?.collected) +
-          parseMoneySum(revenueSplitRow?.receivable)) *
-          100,
-      ) / 100;
     const collectedRevenue =
       Math.round(parseMoneySum(revenueSplitRow?.collected) * 100) / 100;
     const receivableRevenue =
       Math.round(parseMoneySum(revenueSplitRow?.receivable) * 100) / 100;
+    const revenue =
+      Math.round(parseMoneySum(revenueSplitRow?.completedCharge) * 100) / 100;
     const expenses = parseMoneySum(expensesRow?.sum);
     const expensesByRubro = buildExpensesByRubroFromKindRows(expenseKindRows);
 
@@ -268,6 +271,8 @@ export class DashboardService {
   async getInsights(companyId: number): Promise<DashboardInsightsDto> {
     this.tripLifecycle.kickCompanyLifecycleFresh(companyId);
 
+    const tripsSchema = resolveTripSchema(this.tripsRepo.metadata.schema);
+    const expensesSchema = resolveTripSchema(this.expensesRepo.metadata.schema);
     const flowStartSql = `(NOW() AT TIME ZONE '${OPERATIONAL_TZ}')::date - interval '29 days'`;
 
     const [
@@ -290,7 +295,7 @@ export class DashboardService {
           SELECT
             (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
             COUNT(*)::int AS cnt
-          FROM ${this.tripsRepo.metadata.schema}.trips trip
+          FROM ${tripsSchema}.trips trip
           WHERE trip.company_id = $1
             AND trip.deleted_at IS NULL
             AND trip.status = 'completed'
@@ -302,7 +307,7 @@ export class DashboardService {
           SELECT
             (e.incurred_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
             COALESCE(SUM(e.amount), 0)::float AS total
-          FROM ${this.expensesRepo.metadata.schema}.expenses e
+          FROM ${expensesSchema}.expenses e
           WHERE e.company_id = $1
             AND e.discarded_at IS NULL
             AND (e.incurred_at AT TIME ZONE '${OPERATIONAL_TZ}')::date >= ${flowStartSql}
@@ -310,14 +315,15 @@ export class DashboardService {
         ),
         revenue_sums AS (
           SELECT
-            (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
-            COALESCE(SUM(trip.client_charge), 0)::float AS total
-          FROM ${this.tripsRepo.metadata.schema}.trips trip
+            (p.paid_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
+            COALESCE(SUM(p.amount), 0)::float AS total
+          FROM ${tripsSchema}.trip_client_payments p
+          INNER JOIN ${tripsSchema}.trips trip
+            ON trip.id = p.trip_id AND trip.company_id = p.company_id
           WHERE trip.company_id = $1
             AND trip.deleted_at IS NULL
-            AND trip.status = 'completed'
-            AND trip.completed_at IS NOT NULL
-            AND (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date >= ${flowStartSql}
+            AND ${sqlBillableTripCondition('trip')}
+            AND (p.paid_at AT TIME ZONE '${OPERATIONAL_TZ}')::date >= ${flowStartSql}
           GROUP BY 1
         )
         SELECT
@@ -346,7 +352,7 @@ export class DashboardService {
           SELECT
             (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
             COUNT(*)::int AS cnt
-          FROM ${this.tripsRepo.metadata.schema}.trips trip
+          FROM ${tripsSchema}.trips trip
           WHERE trip.company_id = $1
             AND trip.deleted_at IS NULL
             AND trip.status = 'completed'
@@ -358,7 +364,7 @@ export class DashboardService {
           SELECT
             (COALESCE(trip.departure_at, trip.planned_departure_at) AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
             COUNT(*)::int AS cnt
-          FROM ${this.tripsRepo.metadata.schema}.trips trip
+          FROM ${tripsSchema}.trips trip
           WHERE trip.company_id = $1
             AND trip.deleted_at IS NULL
             AND trip.status = 'in_transit'
@@ -369,7 +375,7 @@ export class DashboardService {
           SELECT
             (trip.planned_departure_at AT TIME ZONE '${OPERATIONAL_TZ}')::date AS day,
             COUNT(*)::int AS cnt
-          FROM ${this.tripsRepo.metadata.schema}.trips trip
+          FROM ${tripsSchema}.trips trip
           WHERE trip.company_id = $1
             AND trip.deleted_at IS NULL
             AND trip.status = 'scheduled'
@@ -537,5 +543,60 @@ export class DashboardService {
       .groupBy('e.kind')
       .addGroupBy('CASE WHEN e.tripId IS NULL THEN 0 ELSE 1 END')
       .getRawMany();
+  }
+
+  /** Cobros registrados hoy (libro de pagos) y cartera abierta (saldo pendiente real). */
+  private async queryTodayClientCollectionSplit(
+    companyId: number,
+    todaySql: (column: string) => string,
+  ): Promise<{ collected: string; receivable: string; completedCharge: string }> {
+    const schema = resolveTripSchema(this.tripsRepo.metadata.schema);
+    const billable = sqlBillableTripCondition('trip');
+    const receivableExpr = sqlTripClientReceivableFromJoin('trip', 'tp');
+
+    const [collectedRows, receivableRows, completedRows] = await Promise.all([
+      this.tripsRepo.query(
+        `
+        SELECT COALESCE(SUM(p.amount), 0)::text AS collected
+        FROM ${schema}.trip_client_payments p
+        INNER JOIN ${schema}.trips trip ON trip.id = p.trip_id
+          AND trip.company_id = p.company_id
+        WHERE trip.company_id = $1
+          AND trip.deleted_at IS NULL
+          AND ${billable}
+          AND ${todaySql('p.paid_at')}
+        `,
+        [companyId],
+      ),
+      this.tripsRepo.query(
+        `
+        WITH ${sqlTripPaidByTripCte(schema, '$1')}
+        SELECT COALESCE(SUM(${receivableExpr}), 0)::text AS receivable
+        FROM ${schema}.trips trip
+        LEFT JOIN trip_paid tp ON tp.trip_id = trip.id
+        WHERE trip.company_id = $1
+          AND trip.deleted_at IS NULL
+          AND ${billable}
+          AND (${receivableExpr}) > 0.004
+        `,
+        [companyId],
+      ),
+      this.tripsRepo
+        .createQueryBuilder('trip')
+        .select('COALESCE(SUM(trip.client_charge), 0)', 'completedCharge')
+        .where('trip.companyId = :companyId', { companyId })
+        .andWhere('trip.deleted_at IS NULL')
+        .andWhere('trip.status = :status', { status: 'completed' })
+        .andWhere('trip.completed_at IS NOT NULL')
+        .andWhere(todaySql('trip.completed_at'))
+        .andWhere(billable)
+        .getRawOne<{ completedCharge: string }>(),
+    ]);
+
+    return {
+      collected: collectedRows[0]?.collected ?? '0',
+      receivable: receivableRows[0]?.receivable ?? '0',
+      completedCharge: completedRows?.completedCharge ?? '0',
+    };
   }
 }

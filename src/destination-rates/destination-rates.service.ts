@@ -5,7 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
+import { DestinationRatePrice } from './entities/destination-rate-price.entity';
 import {
   normalizeDestinationRateScope,
   normalizePlaceKey,
@@ -14,6 +15,7 @@ import {
 } from 'src/common/constants/destination-rate-scope';
 import {
   serializeDestinationRate,
+  serializeDestinationRateForManeuverMatch,
   serializeDestinationRateSummary,
 } from 'src/common/serializers/destination-rate.serializer';
 import { normalizeRouteTollPlazas } from 'src/common/utils/route-toll-plazas.util';
@@ -27,7 +29,6 @@ import { CreateDestinationRateDto } from './dto/create-destination-rate.dto';
 import { DestinationRatePriceInputDto } from './dto/destination-rate-price-input.dto';
 import { UpdateDestinationRateDto } from './dto/update-destination-rate.dto';
 import { ClientDelivery } from '../clients/entities/client-delivery.entity';
-import { DestinationRatePrice } from './entities/destination-rate-price.entity';
 import { DestinationRate } from './entities/destination-rate.entity';
 
 type DestinationRouteLookup = {
@@ -115,17 +116,29 @@ export class DestinationRatesService {
   }
 
   async findAll(companyId: number) {
-    // Solo lectura: el colapso de duplicados corre al cambiar la política
-    // (migrateCompanyScope), no en cada listado.
-    const rows = await this.repo
-      .createQueryBuilder('rate')
-      .leftJoinAndSelect('rate.prices', 'prices')
-      .leftJoinAndSelect('prices.operationConfiguration', 'operationConfiguration')
-      .where('rate.companyId = :companyId', { companyId })
-      .andWhere('rate.active = true')
-      .orderBy('rate.postalCode', 'ASC')
-      .addOrderBy('rate.locality', 'ASC')
-      .getMany();
+    const rows = await this.repo.find({
+      where: { companyId, active: true },
+      order: { postalCode: 'ASC', locality: 'ASC' },
+    });
+    if (rows.length === 0) {
+      return [];
+    }
+    const rateIds = rows.map((row) => row.id);
+    const priceRepo = this.repo.manager.getRepository(DestinationRatePrice);
+    const prices = await priceRepo.find({
+      where: { destinationRateId: In(rateIds) },
+      relations: ['operationConfiguration'],
+      order: { id: 'ASC' },
+    });
+    const pricesByRate = new Map<number, DestinationRatePrice[]>();
+    for (const price of prices) {
+      const bucket = pricesByRate.get(price.destinationRateId) ?? [];
+      bucket.push(price);
+      pricesByRate.set(price.destinationRateId, bucket);
+    }
+    for (const row of rows) {
+      row.prices = pricesByRate.get(row.id) ?? [];
+    }
     await this.applyManeuverCounts(companyId, rows);
     return rows.map((row) => serializeDestinationRateSummary(row));
   }
@@ -289,16 +302,16 @@ export class DestinationRatesService {
     }
     await this.operationalCenters.resolveCenterId(companyId, originCenterId);
     const scope = await this.companyDestinationRateScope(companyId);
-    const row = await this.findRateByUniqueRoute(
+    const rateId = await this.findRateIdByUniqueRoute(
       companyId,
       originCenterId,
       scope,
       params,
     );
-    if (!row) {
+    if (rateId == null) {
       return { exists: false };
     }
-    return { exists: true, destinationRateId: row.id };
+    return { exists: true, destinationRateId: rateId };
   }
 
   /**
@@ -312,7 +325,9 @@ export class DestinationRatesService {
       originOperationalCenterId: string;
       clientDestinationRateId?: string;
     },
-  ): Promise<{ rate: ReturnType<typeof serializeDestinationRate> | null }> {
+  ): Promise<{
+    rate: ReturnType<typeof serializeDestinationRateForManeuverMatch> | null;
+  }> {
     const originCenterId = parseOptionalNumericId(params.originOperationalCenterId);
     if (originCenterId == null) {
       return { rate: null };
@@ -333,25 +348,31 @@ export class DestinationRatesService {
       ? parseOptionalNumericId(params.clientDestinationRateId)
       : null;
     if (linkedId == null) {
-      return { rate: routeMatch ? serializeDestinationRate(routeMatch) : null };
+      return {
+        rate: routeMatch ? serializeDestinationRateForManeuverMatch(routeMatch) : null,
+      };
     }
 
     const linked = await this.getRateEntity(companyId, linkedId);
     if (!linked || !linked.active) {
-      return { rate: routeMatch ? serializeDestinationRate(routeMatch) : null };
+      return {
+        rate: routeMatch ? serializeDestinationRateForManeuverMatch(routeMatch) : null,
+      };
     }
 
     /** Entrega del cliente con tarifa explícita: mismo origen → confiar en el vínculo (scope municipio/estado suele no alinear CP/localidad). */
     if (linked.originOperationalCenterId === originCenterId) {
-      return { rate: serializeDestinationRate(linked) };
+      return { rate: serializeDestinationRateForManeuverMatch(linked) };
     }
 
     const linkedMatchesRoute = this.rateMatchesLookup(linked, scope, params);
     if (linkedMatchesRoute) {
-      return { rate: serializeDestinationRate(linked) };
+      return { rate: serializeDestinationRateForManeuverMatch(linked) };
     }
 
-    return { rate: routeMatch ? serializeDestinationRate(routeMatch) : null };
+    return {
+      rate: routeMatch ? serializeDestinationRateForManeuverMatch(routeMatch) : null,
+    };
   }
 
   /**
@@ -926,6 +947,56 @@ export class DestinationRatesService {
     } catch {
       return null;
     }
+  }
+
+  /** check-exists: solo id, sin joins de prices ni centro. */
+  private async findRateIdByUniqueRoute(
+    companyId: number,
+    originOperationalCenterId: number,
+    scope: DestinationRateScope,
+    lookup: DestinationRouteLookup,
+    activeOnly?: boolean,
+  ): Promise<number | null> {
+    const fields = this.resolveRouteFieldsForScopeSafe(scope, lookup);
+    if (!fields) {
+      return null;
+    }
+    const qb = this.repo
+      .createQueryBuilder('rate')
+      .select('rate.id')
+      .where('rate.companyId = :companyId', { companyId })
+      .andWhere('rate.originOperationalCenterId = :originOperationalCenterId', {
+        originOperationalCenterId,
+      })
+      .andWhere('rate.destinationScope = :scope', { scope })
+      .andWhere('rate.routeKeyIncomplete = false');
+
+    if (scope === 'postal_code') {
+      qb.andWhere('rate.postalCode = :postalCode', {
+        postalCode: fields.postalCode,
+      }).andWhere('LOWER(BTRIM(rate.locality)) = LOWER(BTRIM(:locality))', {
+        locality: fields.locality,
+      });
+    } else if (scope === 'municipality') {
+      qb.andWhere(
+        'LOWER(BTRIM(rate.stateName)) = LOWER(BTRIM(:stateName))',
+        { stateName: fields.stateName },
+      ).andWhere(
+        'LOWER(BTRIM(rate.municipalityName)) = LOWER(BTRIM(:municipalityName))',
+        { municipalityName: fields.municipalityName },
+      );
+    } else {
+      qb.andWhere(
+        'LOWER(BTRIM(rate.stateName)) = LOWER(BTRIM(:stateName))',
+        { stateName: fields.stateName },
+      );
+    }
+
+    if (activeOnly === true) {
+      qb.andWhere('rate.active = true');
+    }
+    const row = await qb.getOne();
+    return row?.id ?? null;
   }
 
   /** Same lookup used by check-exists, assertUniqueRoute and DB UNIQUE constraint. */

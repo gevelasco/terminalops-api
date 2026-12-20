@@ -16,14 +16,26 @@ import { UsersModule } from '../users/users.module';
 import { FuelPriceModule } from '../fuel/fuel-price.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { BillingModule } from '../common/billing/billing.module';
+import { Client } from 'src/clients/entities/client.entity';
+import { Operator } from 'src/operators/entities/operator.entity';
+import { Unit } from 'src/units/entities/unit.entity';
+import { Equipment } from 'src/equipment/entities/equipment.entity';
 import { Company } from 'src/companies/entities/company.entity';
 import { OperationalCenter } from 'src/operational-centers/entities/operational-center.entity';
 import { CompaniesController } from './companies.controller';
 import { CompaniesService } from './companies.service';
+import { DataImportUniquenessService } from './data-import-uniqueness.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Company, OperationalCenter]),
+    TypeOrmModule.forFeature([
+      Company,
+      OperationalCenter,
+      Client,
+      Operator,
+      Unit,
+      Equipment,
+    ]),
     ClientsModule,
     OperatorsModule,
     UnitsModule,
@@ -42,7 +54,7 @@ import { CompaniesService } from './companies.service';
     BillingModule,
   ],
   controllers: [CompaniesController],
-  providers: [CompaniesService],
+  providers: [CompaniesService, DataImportUniquenessService],
   exports: [CompaniesService],
 })
 export class CompaniesModule {}

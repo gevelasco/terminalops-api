@@ -1,6 +1,6 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, type EntityManager } from 'typeorm';
+import { In, Repository, type EntityManager } from 'typeorm';
 import { ActivityPushFanoutService } from 'src/push/activity-push-fanout.service';
 import { CompanyActivityEvent } from './entities/company-activity-event.entity';
 import { activityActorFromUser } from './activity-events.actor.util';
@@ -118,6 +118,34 @@ export class ActivityEventsService {
         { tripIdText: String(tripId) },
       )
       .execute();
+  }
+
+  /**
+   * Una sola consulta antes del cron de hitos: evita N inserts no-op con dedupe.
+   */
+  async findExistingDedupeKeys(keys: string[]): Promise<Set<string>> {
+    const trimmed = [
+      ...new Set(keys.map((k) => k.trim()).filter(Boolean)),
+    ];
+    if (trimmed.length === 0) {
+      return new Set();
+    }
+    const CHUNK = 400;
+    const found = new Set<string>();
+    for (let i = 0; i < trimmed.length; i += CHUNK) {
+      const slice = trimmed.slice(i, i + CHUNK);
+      const rows = await this.repo.find({
+        where: { dedupeKey: In(slice) },
+        select: ['dedupeKey'],
+      });
+      for (const row of rows) {
+        const key = row.dedupeKey?.trim();
+        if (key) {
+          found.add(key);
+        }
+      }
+    }
+    return found;
   }
 
   async listForCompany(

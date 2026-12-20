@@ -4,6 +4,8 @@ import { DataSource, Repository } from 'typeorm';
 import { ActivityEventsService } from 'src/activity-events/activity-events.service';
 import { Trip } from 'src/trips/entities/trip.entity';
 import {
+  TRIP_MILESTONE_DUE_CATCHUP_MS,
+  TRIP_MILESTONE_REMINDER_QUERY_COLUMNS,
   tripMilestoneReminderWindowSql,
   tripMilestoneRemindersDue,
 } from './trip-milestone-reminder.util';
@@ -52,8 +54,10 @@ export class TripMilestoneReminderService {
   }> {
     const nowMs = now.getTime();
     const nowPlus1h = new Date(nowMs + ONE_HOUR_MS);
+    const nowMinusDueCatchup = new Date(nowMs - TRIP_MILESTONE_DUE_CATCHUP_MS);
     const trips = await this.tripsRepo
       .createQueryBuilder('trip')
+      .select([...TRIP_MILESTONE_REMINDER_QUERY_COLUMNS])
       .where('trip.status IN (:...statuses)', {
         statuses: ['scheduled', 'in_transit'],
       })
@@ -61,33 +65,55 @@ export class TripMilestoneReminderService {
       .andWhere(tripMilestoneReminderWindowSql('trip'), {
         now,
         nowPlus1h,
+        nowMinusDueCatchup,
       })
       .getMany();
 
-    let recorded = 0;
+    const pending: Array<{
+      trip: Trip;
+      item: ReturnType<typeof tripMilestoneRemindersDue>[number];
+    }> = [];
+    const dedupeKeys: string[] = [];
+
     for (const trip of trips) {
-      const due = tripMilestoneRemindersDue(trip, nowMs);
-      for (const item of due) {
-        const inserted = await this.activityEvents.record({
-          companyId: trip.companyId,
-          kind: item.kind,
-          entityType: 'trip',
-          entityId: trip.id,
-          subjectLabel: item.subjectLabel,
-          title: item.title,
-          occurredAt: now,
-          actor: null,
-          metadata: {
-            tripId: trip.id,
-            milestone: item.milestone,
-            eventAt: item.eventAt.toISOString(),
-            entityTab: 'tracking',
-          },
-          dedupeKey: item.dedupeKey,
-        });
-        if (inserted) {
-          recorded += 1;
-        }
+      for (const item of tripMilestoneRemindersDue(trip, nowMs)) {
+        pending.push({ trip, item });
+        dedupeKeys.push(item.dedupeKey);
+      }
+    }
+
+    if (pending.length === 0) {
+      return { scanned: trips.length, recorded: 0 };
+    }
+
+    const existing = await this.activityEvents.findExistingDedupeKeys(dedupeKeys);
+    let recorded = 0;
+
+    for (const { trip, item } of pending) {
+      if (existing.has(item.dedupeKey)) {
+        continue;
+      }
+      const inserted = await this.activityEvents.record({
+        companyId: trip.companyId,
+        kind: item.kind,
+        entityType: 'trip',
+        entityId: trip.id,
+        subjectLabel: item.subjectLabel,
+        title: item.title,
+        occurredAt: item.phase === 'due' ? item.eventAt : now,
+        actor: null,
+        metadata: {
+          tripId: trip.id,
+          milestone: item.milestone,
+          reminderPhase: item.phase,
+          eventAt: item.eventAt.toISOString(),
+          entityTab: 'tracking',
+        },
+        dedupeKey: item.dedupeKey,
+      });
+      if (inserted) {
+        recorded += 1;
+        existing.add(item.dedupeKey);
       }
     }
 

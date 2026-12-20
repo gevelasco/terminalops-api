@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { FileService } from 'src/common/file/file.service';
 import { serializeClient } from 'src/common/serializers/client.serializer';
 import { Client } from 'src/clients/entities/client.entity';
@@ -48,6 +48,18 @@ export type ClientsFindAllOptions = ListResourcePageQueryDto;
 export type ClientsListResult = ResourceListResult<
   ReturnType<typeof serializeClient>
 >;
+
+function groupRowsByClientId<T extends { clientId: number }>(
+  rows: T[],
+): Map<number, T[]> {
+  const map = new Map<number, T[]>();
+  for (const row of rows) {
+    const list = map.get(row.clientId) ?? [];
+    list.push(row);
+    map.set(row.clientId, list);
+  }
+  return map;
+}
 
 @Injectable()
 export class ClientsService {
@@ -103,32 +115,73 @@ export class ClientsService {
       where: { companyId, isActive: true },
     });
 
-    const qb = this.clientsRepo
+    const idQb = this.clientsRepo
       .createQueryBuilder('client')
-      .leftJoinAndSelect('client.billing', 'billing')
-      .leftJoinAndSelect('client.paymentTerms', 'paymentTerms')
-      .leftJoinAndSelect('client.deliveries', 'deliveries')
-      .leftJoinAndSelect('client.contacts', 'contacts')
-      .leftJoinAndSelect('client.documents', 'documents')
+      .select('client.id')
       .where('client.companyId = :companyId', { companyId })
       .andWhere('client.isActive = :isActive', { isActive: true })
-      .orderBy('client.name', 'ASC')
-      .addOrderBy('deliveries.sortOrder', 'ASC')
-      .addOrderBy('deliveries.id', 'ASC')
-      .addOrderBy('contacts.sortOrder', 'ASC')
-      .addOrderBy('documents.sortOrder', 'ASC');
+      .orderBy('client.name', 'ASC');
 
     if (limit > 0) {
-      qb.skip((page - 1) * limit).take(limit);
+      idQb.skip((page - 1) * limit).take(limit);
     }
 
-    const rows = await qb.getMany();
+    const idRows = await idQb.getMany();
+    const ids = idRows.map((row) => row.id);
+    const rows =
+      ids.length === 0
+        ? []
+        : await this.loadClientsWithCollections(companyId, ids);
+
     return toResourceListResult(
       rows.map((row) => serializeClient(row)),
       total,
       page,
       limit,
     );
+  }
+
+  /** Página de IDs + 4 consultas por colección (evita producto cartesiano en JOIN). */
+  private async loadClientsWithCollections(
+    companyId: number,
+    ids: number[],
+  ): Promise<Client[]> {
+    const [clients, deliveries, contacts, documents] = await Promise.all([
+      this.clientsRepo.find({
+        where: { companyId, id: In(ids) },
+        relations: ['billing', 'paymentTerms'],
+      }),
+      this.deliveryRepo.find({
+        where: { clientId: In(ids) },
+        order: { sortOrder: 'ASC', id: 'ASC' },
+      }),
+      this.contactsRepo.find({
+        where: { clientId: In(ids) },
+        order: { sortOrder: 'ASC', id: 'ASC' },
+      }),
+      this.documentsRepo.find({
+        where: { clientId: In(ids) },
+        order: { sortOrder: 'ASC', id: 'ASC' },
+      }),
+    ]);
+
+    const deliveriesByClient = groupRowsByClientId(deliveries);
+    const contactsByClient = groupRowsByClientId(contacts);
+    const documentsByClient = groupRowsByClientId(documents);
+
+    const byId = new Map(clients.map((c) => [c.id, c]));
+    const ordered: Client[] = [];
+    for (const id of ids) {
+      const client = byId.get(id);
+      if (!client) {
+        continue;
+      }
+      client.deliveries = deliveriesByClient.get(id) ?? [];
+      client.contacts = contactsByClient.get(id) ?? [];
+      client.documents = documentsByClient.get(id) ?? [];
+      ordered.push(client);
+    }
+    return ordered;
   }
 
   async findPickerOptions(companyId: number): Promise<ClientPickerOptionDto[]> {

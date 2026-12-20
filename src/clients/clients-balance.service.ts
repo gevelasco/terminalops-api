@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, Repository } from 'typeorm';
+import { In, IsNull, Repository } from 'typeorm';
 import { Client } from 'src/clients/entities/client.entity';
 import { parseOptionalNumericId } from 'src/common/utils/tenant.util';
 import { Expense } from 'src/expenses/entities/expense.entity';
@@ -21,6 +21,13 @@ import {
   mapTripEntityToBalanceRow,
   type ClientBalanceExpenseRow,
 } from './utils/client-balance-trip.util';
+import { TripClientPaymentsService } from 'src/trips/trip-client-payments.service';
+import {
+  resolveTripSchema,
+  sqlBillableTripCondition,
+  sqlTripClientReceivableFromJoin,
+  sqlTripPaidByTripCte,
+} from 'src/clients/utils/trip-client-collection-sql.util';
 
 @Injectable()
 export class ClientsBalanceService {
@@ -29,6 +36,7 @@ export class ClientsBalanceService {
     @InjectRepository(Expense)
     private readonly expensesRepo: Repository<Expense>,
     @InjectRepository(Client) private readonly clientsRepo: Repository<Client>,
+    private readonly tripClientPayments: TripClientPaymentsService,
   ) {}
 
   /**
@@ -41,12 +49,9 @@ export class ClientsBalanceService {
   async getBalanceOverview(
     companyId: number,
   ): Promise<ClientBalanceOverviewResponseDto> {
-    const schema = this.tripsRepo.metadata.schema;
-    const billableSql = `(
-      COALESCE(t.has_client_billing, TRUE) = TRUE
-      AND COALESCE(t.client_charge, 0) > 0
-      AND (t.status = 'completed' OR (t.status = 'cancelled' AND t.false_maneuver = TRUE))
-    )`;
+    const schema = resolveTripSchema(this.tripsRepo.metadata.schema);
+    const billableSql = sqlBillableTripCondition('t');
+    const receivableSql = sqlTripClientReceivableFromJoin('t', 'tp');
 
     const countsQuery: Promise<
       Array<{
@@ -77,46 +82,70 @@ export class ClientsBalanceService {
       [companyId],
     );
 
-    const [clients, countRows, openTripEntities] = await Promise.all([
+    const [clients, countRows, openTripIdRows] = await Promise.all([
       this.clientsRepo.find({
         where: { companyId, isActive: true },
         select: ['id', 'name'],
         order: { name: 'ASC' },
       }),
       countsQuery,
-      this.tripsRepo
-        .createQueryBuilder('t')
-        .select([
-          't.id',
-          't.clientId',
-          't.maneuverCode',
-          't.status',
-          't.hasClientBilling',
-          't.falseManeuver',
-          't.clientCharge',
-          't.clientCollectedAt',
-          't.creditDays',
-          't.dieselAmount',
-          't.casetasAmount',
-          't.operatorQuota',
-          't.perDiemAmount',
-          't.routeDistanceKm',
-          't.departureAt',
-          't.arrivedAt',
-          't.returnAt',
-          't.plannedCompletionAt',
-          't.createdAt',
-        ])
-        .where('t.companyId = :companyId', { companyId })
-        .andWhere('t.deleted_at IS NULL')
-        .andWhere('t.client_id IS NOT NULL')
-        .andWhere('t.client_collected_at IS NULL')
-        .andWhere(billableSql)
-        .getMany(),
+      this.tripsRepo.query(
+        `
+        WITH ${sqlTripPaidByTripCte(schema, '$1')}
+        SELECT t.id
+        FROM ${schema}.trips t
+        LEFT JOIN trip_paid tp ON tp.trip_id = t.id
+        WHERE t.company_id = $1
+          AND t.deleted_at IS NULL
+          AND t.client_id IS NOT NULL
+          AND ${billableSql}
+          AND (${receivableSql}) > 0.004
+        `,
+        [companyId],
+      ) as Promise<Array<{ id: number }>>,
     ]);
+
+    const openTripIds = openTripIdRows
+      .map((row) => Number(row.id))
+      .filter((id) => id > 0);
+    const openTripEntities =
+      openTripIds.length > 0
+        ? await this.tripsRepo.find({
+            where: {
+              companyId,
+              id: In(openTripIds),
+              deletedAt: IsNull(),
+            },
+            select: [
+              'id',
+              'clientId',
+              'maneuverCode',
+              'status',
+              'hasClientBilling',
+              'falseManeuver',
+              'clientCharge',
+              'clientCollectedAt',
+              'creditDays',
+              'dieselAmount',
+              'casetasAmount',
+              'operatorQuota',
+              'perDiemAmount',
+              'routeDistanceKm',
+              'departureAt',
+              'arrivedAt',
+              'returnAt',
+              'plannedCompletionAt',
+              'createdAt',
+            ],
+          })
+        : [];
 
     const openRows = openTripEntities.map((trip) =>
       mapTripEntityToBalanceRow(trip),
+    );
+    const openPayments = await this.tripClientPayments.listPaymentsForTripIds(
+      companyId,
+      openTripIds,
     );
     const countsByClientId = new Map(
       countRows.map((row) => [String(row.client_id), row]),
@@ -125,7 +154,13 @@ export class ClientsBalanceService {
     const asOf = new Date();
     const items: ClientBalanceOverviewItemDto[] = clients.map((client) => {
       const clientId = String(client.id);
-      const base = buildClientBalanceSummary(clientId, openRows, [], asOf);
+      const base = buildClientBalanceSummary(
+        clientId,
+        openRows,
+        [],
+        openPayments,
+        asOf,
+      );
       const counts = countsByClientId.get(clientId);
       const summary: ClientBalanceSummaryDto = {
         ...base,
@@ -197,10 +232,16 @@ export class ClientsBalanceService {
         ? await this.loadTripExpensesForIds(companyId, tripIds)
         : [];
 
+    const payments = await this.tripClientPayments.listPaymentsForTripIds(
+      companyId,
+      tripIds,
+    );
+
     const summary = buildClientBalanceSummary(
       String(clientId),
       trips,
       expenses,
+      payments,
     );
 
     if (periodFrom && periodTo) {
@@ -210,11 +251,44 @@ export class ClientsBalanceService {
         expenses,
         periodFrom,
         periodTo,
+        payments,
       );
       return { ...summary, period };
     }
 
     return summary;
+  }
+
+  async registerClientPayment(
+    companyId: number,
+    clientIdRef: string,
+    payload: {
+      amount: unknown;
+      paidAt?: string;
+      tripId?: string;
+    },
+    actor?: Parameters<TripClientPaymentsService['registerClientPayment']>[0]['actor'],
+  ) {
+    return this.tripClientPayments.registerClientPayment({
+      companyId,
+      clientIdRef,
+      amountRaw: payload.amount,
+      paidAtRaw: payload.paidAt,
+      tripIdRef: payload.tripId,
+      actor,
+    });
+  }
+
+  async revertClientPayment(
+    companyId: number,
+    clientIdRef: string,
+    paymentIdRef: string,
+  ) {
+    return this.tripClientPayments.revertClientPayment({
+      companyId,
+      clientIdRef,
+      paymentIdRef,
+    });
   }
 
   private async loadTripExpensesForIds(

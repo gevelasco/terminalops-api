@@ -12,7 +12,16 @@ export type TripMilestoneReminderId =
   | 'completion'
   | 'empty_delivery';
 
+export type TripMilestoneReminderPhase = 'ahead' | 'due';
+
 const ONE_HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * Margen interno solo para el cron (≈5 ticks de 1 min): captura el aviso
+ * "en el momento" sin mantener la maniobra en el barrido durante una hora.
+ * El usuario sigue recibiendo como máximo un ahead + un due por hito.
+ */
+export const TRIP_MILESTONE_DUE_CATCHUP_MS = 5 * 60 * 1000;
 
 export const TRIP_MILESTONE_REMINDER_KIND: Record<
   TripMilestoneReminderId,
@@ -25,15 +34,12 @@ export const TRIP_MILESTONE_REMINDER_KIND: Record<
   empty_delivery: 'trip.reminder.empty_delivery',
 };
 
-export const TRIP_MILESTONE_REMINDER_BODY: Record<
-  TripMilestoneReminderId,
-  string
-> = {
-  load: 'Confirma que el operador ya está en camino a cargar.',
-  departure: 'Revisa que no haga falta nada; la unidad está por salir a ruta.',
-  arrival: 'La unidad está por llegar con el cliente; coordina su llegada.',
-  completion: 'La unidad está por llegar al origen.',
-  empty_delivery: 'La unidad está por entregar vacío; coordina la cita.',
+export const TRIP_MILESTONE_UI_LABEL: Record<TripMilestoneReminderId, string> = {
+  load: 'Carga',
+  departure: 'Salida',
+  arrival: 'Cita cliente',
+  completion: 'Llegada origen',
+  empty_delivery: 'Entrega de vacío',
 };
 
 function tripManeuverSubject(trip: Trip): string {
@@ -45,17 +51,16 @@ function tripManeuverSubject(trip: Trip): string {
 export function tripMilestoneReminderDedupeKey(
   tripId: number,
   milestone: TripMilestoneReminderId,
+  phase: TripMilestoneReminderPhase,
   eventAtIso: string,
 ): string {
-  return `trip_milestone:${tripId}:${milestone}:${eventAtIso}`;
+  return `trip_milestone:${tripId}:${milestone}:${phase}:${eventAtIso}`;
 }
 
 /**
- * Recordatorio preventivo desde T−1h hasta el hito.
- * El cron puede reintentar cada minuto; `dedupeKey` evita duplicados.
- * Si el horario se acorta a menos de 1 h, dispara en el siguiente tick.
+ * Aviso preventivo: desde T−1h hasta el instante del hito (exclusive).
  */
-export function isInTripMilestoneReminderWindow(
+export function isInTripMilestoneAheadWindow(
   eventAt: Date,
   nowMs: number,
 ): boolean {
@@ -67,16 +72,68 @@ export function isInTripMilestoneReminderWindow(
   return nowMs >= remindAt;
 }
 
+/** Aviso en el momento: desde el hito hasta T + margen corto de reintento del cron. */
+export function isInTripMilestoneDueWindow(
+  eventAt: Date,
+  nowMs: number,
+): boolean {
+  const eventMs = eventAt.getTime();
+  if (!Number.isFinite(eventMs) || nowMs < eventMs) {
+    return false;
+  }
+  return nowMs <= eventMs + TRIP_MILESTONE_DUE_CATCHUP_MS;
+}
+
+/** @deprecated Usar isInTripMilestoneAheadWindow */
+export function isInTripMilestoneReminderWindow(
+  eventAt: Date,
+  nowMs: number,
+): boolean {
+  return isInTripMilestoneAheadWindow(eventAt, nowMs);
+}
+
+function milestoneReminderTitle(
+  milestone: TripMilestoneReminderId,
+  phase: TripMilestoneReminderPhase,
+  trip: Trip,
+): string {
+  const label = TRIP_MILESTONE_UI_LABEL[milestone];
+  if (phase === 'ahead') {
+    if (milestone === 'load') {
+      const place = trip.loadPlace?.trim();
+      return place
+        ? `${label} en aproximadamente 1 hora · ${place}`
+        : `${label} en aproximadamente 1 hora`;
+    }
+    return `${label} en aproximadamente 1 hora`;
+  }
+  if (milestone === 'load') {
+    const place = trip.loadPlace?.trim();
+    return place
+      ? `${label} — hora programada · ${place}`
+      : `${label} — hora programada`;
+  }
+  return `${label} — hora programada`;
+}
+
 type MilestoneCandidate = {
   id: TripMilestoneReminderId;
   at: Date | null | undefined;
 };
 
+function includeLoadMilestone(trip: Trip): boolean {
+  if (!trip.loadDate) {
+    return false;
+  }
+  const status = trip.status?.trim();
+  return status === 'scheduled' || status === 'in_transit';
+}
+
 function milestonesForTrip(trip: Trip): MilestoneCandidate[] {
   const status = trip.status?.trim();
   const items: MilestoneCandidate[] = [];
 
-  if (status === 'scheduled' && trip.loadDate) {
+  if (includeLoadMilestone(trip)) {
     items.push({ id: 'load', at: trip.loadDate });
   }
   if (status === 'scheduled' || status === 'in_transit') {
@@ -95,6 +152,7 @@ export function tripMilestoneRemindersDue(
   nowMs: number,
 ): Array<{
   milestone: TripMilestoneReminderId;
+  phase: TripMilestoneReminderPhase;
   kind: string;
   title: string;
   subjectLabel: string;
@@ -107,6 +165,7 @@ export function tripMilestoneRemindersDue(
   const subjectLabel = tripManeuverSubject(trip);
   const out: Array<{
     milestone: TripMilestoneReminderId;
+    phase: TripMilestoneReminderPhase;
     kind: string;
     title: string;
     subjectLabel: string;
@@ -118,38 +177,84 @@ export function tripMilestoneRemindersDue(
     if (!at || !(at instanceof Date) || Number.isNaN(at.getTime())) {
       continue;
     }
-    if (!isInTripMilestoneReminderWindow(at, nowMs)) {
-      continue;
-    }
     const eventAtIso = at.toISOString();
-    out.push({
-      milestone: id,
-      kind: TRIP_MILESTONE_REMINDER_KIND[id],
-      title: TRIP_MILESTONE_REMINDER_BODY[id],
-      subjectLabel,
-      eventAt: at,
-      dedupeKey: tripMilestoneReminderDedupeKey(trip.id, id, eventAtIso),
-    });
+    const phases: TripMilestoneReminderPhase[] = [];
+    if (isInTripMilestoneAheadWindow(at, nowMs)) {
+      phases.push('ahead');
+    }
+    if (isInTripMilestoneDueWindow(at, nowMs)) {
+      phases.push('due');
+    }
+    for (const phase of phases) {
+      out.push({
+        milestone: id,
+        phase,
+        kind: TRIP_MILESTONE_REMINDER_KIND[id],
+        title: milestoneReminderTitle(id, phase, trip),
+        subjectLabel,
+        eventAt: at,
+        dedupeKey: tripMilestoneReminderDedupeKey(
+          trip.id,
+          id,
+          phase,
+          eventAtIso,
+        ),
+      });
+    }
   }
   return out;
 }
 
 /**
- * SQL: hitos en la hora previa (T−1h ya pasó y el evento aún no).
- * event ∈ (now, now+1h]
+ * SQL: maniobras con hito en ventana ahead (próxima hora) o due (margen corto tras T).
  */
 export function tripMilestoneReminderWindowSql(alias: string): string {
   const a = alias;
+
+  const ahead = (columnExpr: string) =>
+    `(${columnExpr} > :now AND ${columnExpr} <= :nowPlus1h)`;
+  const due = (columnExpr: string) =>
+    `(${columnExpr} <= :now AND ${columnExpr} >= :nowMinusDueCatchup)`;
+  const inScanWindow = (columnExpr: string) =>
+    `(${ahead(columnExpr)} OR ${due(columnExpr)})`;
+
+  const operativeDeparture = `COALESCE(${a}.departure_at, ${a}.planned_departure_at)`;
+  const operativeArrival = `COALESCE(${a}.arrived_at, ${a}.planned_arrival_at)`;
+  const operativeCompletion = `COALESCE(${a}.return_at, ${a}.planned_completion_at)`;
+
   return `(
-    (${a}.status = 'scheduled' AND ${a}.load_date IS NOT NULL AND ${a}.load_date > :now AND ${a}.load_date <= :nowPlus1h)
-    OR (COALESCE(${a}.departure_at, ${a}.planned_departure_at) > :now AND COALESCE(${a}.departure_at, ${a}.planned_departure_at) <= :nowPlus1h)
-    OR (COALESCE(${a}.arrived_at, ${a}.planned_arrival_at) > :now AND COALESCE(${a}.arrived_at, ${a}.planned_arrival_at) <= :nowPlus1h)
-    OR (COALESCE(${a}.return_at, ${a}.planned_completion_at) > :now AND COALESCE(${a}.return_at, ${a}.planned_completion_at) <= :nowPlus1h)
+    (
+      ${a}.load_date IS NOT NULL
+      AND ${a}.status IN ('scheduled', 'in_transit')
+      AND ${inScanWindow(`${a}.load_date`)}
+    )
+    OR ${inScanWindow(operativeDeparture)}
+    OR ${inScanWindow(operativeArrival)}
+    OR ${inScanWindow(operativeCompletion)}
     OR (
       ${a}.empty_delivery_at IS NOT NULL
       AND NULLIF(TRIM(${a}.empty_delivery_place), '') IS NOT NULL
-      AND ${a}.empty_delivery_at > :now
-      AND ${a}.empty_delivery_at <= :nowPlus1h
+      AND ${inScanWindow(`${a}.empty_delivery_at`)}
     )
   )`;
 }
+
+/** Columnas mínimas para evaluar hitos (evita hidratar la entidad completa). */
+export const TRIP_MILESTONE_REMINDER_QUERY_COLUMNS = [
+  'trip.id',
+  'trip.companyId',
+  'trip.status',
+  'trip.maneuverCode',
+  'trip.clientName',
+  'trip.createdAt',
+  'trip.loadDate',
+  'trip.loadPlace',
+  'trip.plannedDepartureAt',
+  'trip.plannedArrivalAt',
+  'trip.plannedCompletionAt',
+  'trip.departureAt',
+  'trip.arrivedAt',
+  'trip.returnAt',
+  'trip.emptyDeliveryAt',
+  'trip.emptyDeliveryPlace',
+] as const;
