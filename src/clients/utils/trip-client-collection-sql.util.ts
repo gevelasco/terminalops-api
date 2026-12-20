@@ -8,6 +8,20 @@ export function resolveTripSchema(schema: string | undefined): string {
 }
 
 /** Misma definición que reportes / cartera. */
+/**
+ * Conteo para tarjetas: completadas facturables, una por `maneuver_code`
+ * (los abonos no duplican maniobras).
+ */
+export function sqlCompletedBillableManeuverDistinctCount(
+  alias = 't',
+): string {
+  return `COUNT(DISTINCT ${alias}.maneuver_code) FILTER (
+    WHERE ${alias}.status = 'completed'
+      AND COALESCE(${alias}.has_client_billing, true) = true
+      AND COALESCE(${alias}.client_charge, 0) > 0
+  )::int`;
+}
+
 export function sqlBillableTripCondition(alias = 'trip'): string {
   return `(
     (

@@ -33,6 +33,31 @@ function trip(
 }
 
 describe('client-balance.util', () => {
+  it('completedCount deduplica por código de maniobra', () => {
+    const trips: ClientBalanceTripRow[] = [
+      trip({ id: '1', clientId: '7', maneuverCode: 'CG-0005', status: 'completed' }),
+      trip({ id: '2', clientId: '7', maneuverCode: 'CG-0005', status: 'completed' }),
+      trip({ id: '3', clientId: '7', maneuverCode: 'CG-0004', status: 'completed' }),
+    ];
+    const summary = buildClientBalanceSummary('7', trips, [], []);
+    expect(summary.completedCount).toBe(2);
+  });
+
+  it('completedCount excluye completadas sin cobro al cliente', () => {
+    const trips: ClientBalanceTripRow[] = [
+      trip({ id: '1', clientId: '7', status: 'completed', clientCharge: '5000' }),
+      trip({
+        id: '2',
+        clientId: '7',
+        status: 'completed',
+        hasClientBilling: false,
+        clientCharge: '0',
+      }),
+    ];
+    const summary = buildClientBalanceSummary('7', trips, [], []);
+    expect(summary.completedCount).toBe(1);
+  });
+
   it('calcula cartera pendiente y estatus comercial', () => {
     const trips: ClientBalanceTripRow[] = [
       trip({ id: '1', clientId: '7', clientCharge: '5000' }),
@@ -159,5 +184,6 @@ describe('client-balance.util', () => {
       'p2',
       'p1',
     ]);
+    expect(period.volumeBillableCount).toBe(1);
   });
 });

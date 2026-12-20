@@ -208,6 +208,32 @@ function countByStatus(
   };
 }
 
+function completedBillableManeuvers(
+  trips: readonly ClientBalanceTripRow[],
+): ClientBalanceTripRow[] {
+  return trips.filter(
+    (trip) =>
+      trip.status === 'completed' && isTripBillableForReporting(trip),
+  );
+}
+
+/** Una entrada por código de maniobra (los abonos no crean viajes extra). */
+function completedBillableManeuverCount(
+  trips: readonly ClientBalanceTripRow[],
+): number {
+  const seen = new Set<string>();
+  let count = 0;
+  for (const trip of completedBillableManeuvers(trips)) {
+    const key = trip.maneuverCode.trim() || trip.id.trim();
+    if (!key || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    count += 1;
+  }
+  return count;
+}
+
 export function deriveClientCommercialHealthFromSummary(
   summary: ClientBalanceSummaryDto,
 ): ClientCommercialHealthDto {
@@ -241,7 +267,7 @@ export function buildClientBalanceSummary(
 ): ClientBalanceSummaryDto {
   const subset = trips.filter((trip) => tripMatchesClient(trip, clientId));
   const billable = subset.filter((trip) => isTripBillableForReporting(trip));
-  const completed = subset.filter((trip) => trip.status === 'completed');
+  const completedBillable = completedBillableManeuvers(subset);
   const asOfYmd = operationalYmd(asOf);
   const scopedPayments = paymentsForClientTrips(subset, payments);
 
@@ -261,7 +287,7 @@ export function buildClientBalanceSummary(
   const margin = totalRevenue - directCost;
   const marginPct =
     totalRevenue > 0 ? Math.round((margin / totalRevenue) * 100) : 0;
-  const totalKm = completed.reduce((sum, trip) => sum + tripKm(trip), 0);
+  const totalKm = completedBillable.reduce((sum, trip) => sum + tripKm(trip), 0);
 
   const paymentHistory: ClientPaymentHistoryRowDto[] = [];
   const delayDaysSamples: number[] = [];
@@ -391,7 +417,7 @@ export function buildClientBalanceSummary(
     hasTrips: subset.length > 0,
     hasBillable: billable.length > 0,
     statusCounts: countByStatus(subset),
-    completedCount: completed.length,
+    completedCount: completedBillableManeuverCount(subset),
     totalKm: Math.round(totalKm),
     collected,
     receivable,
@@ -483,7 +509,7 @@ export function buildClientBalancePeriodSummary(
   });
 
   const billable = inPeriod.filter((t) => isTripBillableForReporting(t));
-  const completed = inPeriod.filter((t) => t.status === 'completed');
+  const completedBillableInPeriod = completedBillableManeuvers(inPeriod);
 
   const scopedPayments = paymentsForClientTrips(allForClient, payments);
   const tripById = new Map(allForClient.map((t) => [t.id, t]));
@@ -558,16 +584,30 @@ export function buildClientBalancePeriodSummary(
   }
   paymentHistory.sort((a, b) => b.collectedYmd.localeCompare(a.collectedYmd));
 
+  const tripIdsWithCobrosInPeriod = new Set(
+    paymentHistory.map((row) => row.tripId),
+  );
+  const billableWithCobrosInPeriod =
+    tripIdsWithCobrosInPeriod.size > 0
+      ? allForClient.filter(
+          (t) =>
+            isTripBillableForReporting(t) &&
+            tripIdsWithCobrosInPeriod.has(t.id),
+        )
+      : billable;
+  const volumeScope =
+    tripIdsWithCobrosInPeriod.size > 0 ? billableWithCobrosInPeriod : inPeriod;
+
   return {
     from,
     to,
     paymentHistory,
     statusCounts: countByStatus(inPeriod),
-    completedCount: completed.length,
+    completedCount: completedBillableManeuverCount(inPeriod),
     totalKm: Math.round(
-      completed.reduce((sum, t) => sum + tripKm(t), 0),
+      completedBillableInPeriod.reduce((sum, t) => sum + tripKm(t), 0),
     ),
-    ...computeVolumeSummary(inPeriod, billable),
+    ...computeVolumeSummary(volumeScope, billableWithCobrosInPeriod),
   };
 }
 

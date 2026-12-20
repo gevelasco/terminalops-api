@@ -25,6 +25,7 @@ import { TripClientPaymentsService } from 'src/trips/trip-client-payments.servic
 import {
   resolveTripSchema,
   sqlBillableTripCondition,
+  sqlCompletedBillableManeuverDistinctCount,
   sqlTripClientReceivableFromJoin,
   sqlTripPaidByTripCte,
 } from 'src/clients/utils/trip-client-collection-sql.util';
@@ -58,6 +59,7 @@ export class ClientsBalanceService {
         client_id: number;
         total: number;
         completed: number;
+        completed_billable_maneuvers: number;
         in_transit: number;
         scheduled: number;
         cancelled: number;
@@ -69,6 +71,7 @@ export class ClientsBalanceService {
         t.client_id AS client_id,
         COUNT(*)::int AS total,
         COUNT(*) FILTER (WHERE t.status = 'completed')::int AS completed,
+        ${sqlCompletedBillableManeuverDistinctCount('t')} AS completed_billable_maneuvers,
         COUNT(*) FILTER (WHERE t.status = 'in_transit')::int AS in_transit,
         COUNT(*) FILTER (WHERE t.status = 'scheduled')::int AS scheduled,
         COUNT(*) FILTER (WHERE t.status = 'cancelled')::int AS cancelled,
@@ -166,7 +169,7 @@ export class ClientsBalanceService {
         ...base,
         hasTrips: (counts?.total ?? 0) > 0,
         hasBillable: (counts?.billable ?? 0) > 0,
-        completedCount: counts?.completed ?? 0,
+        completedCount: counts?.completed_billable_maneuvers ?? 0,
       };
       return toBalanceOverviewItem(
         clientId,
