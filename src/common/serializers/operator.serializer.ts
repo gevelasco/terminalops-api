@@ -9,7 +9,7 @@ export type OperatorApiResponse = Record<string, unknown>;
 
 export type SerializeOperatorOptions = {
   /**
-   * Listado / cards: sin foto ni expediente (contacto, seguros, documentos).
+   * Listado / cards: foto comprimida cuando existe; sin expediente (contacto, seguros, documentos).
    * Detalle / mutaciones: payload completo.
    */
   list?: boolean;
@@ -62,6 +62,9 @@ export function serializeOperator(
       name: operator.name,
       alias: operator.alias?.trim() || '',
       hasPhoto,
+      ...(hasPhoto
+        ? { photoDataUrl: operator.photoDataUrl?.trim() ?? '' }
+        : {}),
       status: operator.status,
       isActive: operator.isActive !== false,
       licenseNumber: operator.licenseNumber ?? '',

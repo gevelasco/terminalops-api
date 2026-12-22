@@ -27,6 +27,13 @@ export type ClientBalanceTripRow = {
   returnAt: string | null | undefined;
   plannedCompletionAt: string | null | undefined;
   createdAt: string | null | undefined;
+  destinationLocality: string | null | undefined;
+  destinationCityMunicipality: string | null | undefined;
+  originLocality: string | null | undefined;
+  originCityMunicipality: string | null | undefined;
+  departureAt: string | null | undefined;
+  plannedDepartureAt: string | null | undefined;
+  operationType: string | null | undefined;
 };
 
 export type ClientBalanceExpenseKind =
@@ -69,6 +76,13 @@ export function mapTripEntityToBalanceRow(trip: Trip): ClientBalanceTripRow {
     returnAt: exposedActual.returnAt?.toISOString() ?? null,
     plannedCompletionAt: trip.plannedCompletionAt?.toISOString() ?? null,
     createdAt: trip.createdAt?.toISOString() ?? null,
+    destinationLocality: trip.destinationLocality ?? null,
+    destinationCityMunicipality: trip.destinationCityMunicipality ?? null,
+    originLocality: trip.originLocality ?? null,
+    originCityMunicipality: trip.originCityMunicipality ?? null,
+    departureAt: exposedActual.departureAt?.toISOString() ?? null,
+    plannedDepartureAt: trip.plannedDepartureAt?.toISOString() ?? null,
+    operationType: trip.operationType ?? null,
   };
 }
 

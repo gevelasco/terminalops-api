@@ -139,6 +139,13 @@ export class ClientsBalanceService {
               'returnAt',
               'plannedCompletionAt',
               'createdAt',
+              'destinationLocality',
+              'destinationCityMunicipality',
+              'originLocality',
+              'originCityMunicipality',
+              'departureAt',
+              'plannedDepartureAt',
+              'operationType',
             ],
           })
         : [];
@@ -217,6 +224,13 @@ export class ClientsBalanceService {
         'returnAt',
         'plannedCompletionAt',
         'createdAt',
+        'destinationLocality',
+        'destinationCityMunicipality',
+        'originLocality',
+        'originCityMunicipality',
+        'departureAt',
+        'plannedDepartureAt',
+        'operationType',
       ],
     });
 

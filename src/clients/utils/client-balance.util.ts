@@ -61,6 +61,13 @@ export interface ClientPaymentHistoryRowDto {
   delayDays: number;
   /** `installment` = abono parcial; `settlement` = liquidación del saldo. */
   paymentKind?: 'installment' | 'settlement';
+  destinationLocality?: string;
+  destinationCityMunicipality?: string;
+  originLocality?: string;
+  originCityMunicipality?: string;
+  departureAt?: string | null;
+  plannedDepartureAt?: string;
+  operationType?: string;
 }
 
 export interface ClientBalanceSummaryDto {
@@ -234,6 +241,36 @@ function completedBillableManeuverCount(
   return count;
 }
 
+function paymentHistoryTripHintDto(
+  trip: ClientBalanceTripRow,
+): Pick<
+  ClientPaymentHistoryRowDto,
+  | 'destinationLocality'
+  | 'destinationCityMunicipality'
+  | 'originLocality'
+  | 'originCityMunicipality'
+  | 'departureAt'
+  | 'plannedDepartureAt'
+  | 'operationType'
+> {
+  const destinationLocality = (trip.destinationLocality ?? '').trim();
+  const destinationCityMunicipality = (trip.destinationCityMunicipality ?? '').trim();
+  const originLocality = (trip.originLocality ?? '').trim();
+  const originCityMunicipality = (trip.originCityMunicipality ?? '').trim();
+  const departureAt = (trip.departureAt ?? '').trim() || null;
+  const plannedDepartureAt = (trip.plannedDepartureAt ?? '').trim();
+  const operationType = (trip.operationType ?? '').trim();
+  return {
+    ...(destinationLocality ? { destinationLocality } : {}),
+    ...(destinationCityMunicipality ? { destinationCityMunicipality } : {}),
+    ...(originLocality ? { originLocality } : {}),
+    ...(originCityMunicipality ? { originCityMunicipality } : {}),
+    ...(departureAt ? { departureAt } : {}),
+    ...(plannedDepartureAt ? { plannedDepartureAt } : {}),
+    ...(operationType ? { operationType } : {}),
+  };
+}
+
 export function deriveClientCommercialHealthFromSummary(
   summary: ClientBalanceSummaryDto,
 ): ClientCommercialHealthDto {
@@ -324,6 +361,7 @@ export function buildClientBalanceSummary(
         delayDays,
         paymentKind:
           cumulative >= charge - 0.004 ? 'settlement' : 'installment',
+        ...paymentHistoryTripHintDto(trip),
       });
     }
   }
@@ -358,6 +396,7 @@ export function buildClientBalanceSummary(
         amount: tripRevenue(trip),
         delayDays,
         paymentKind: 'settlement',
+        ...paymentHistoryTripHintDto(trip),
       });
     } else if (due) {
       const remaining = tripCreditReceivableWithPayments(trip, scopedPayments);
@@ -548,6 +587,7 @@ export function buildClientBalancePeriodSummary(
         delayDays,
         paymentKind:
           cumulative >= charge - 0.004 ? 'settlement' : 'installment',
+        ...paymentHistoryTripHintDto(trip),
       });
     }
   }
@@ -580,6 +620,7 @@ export function buildClientBalancePeriodSummary(
       amount: tripRevenue(trip),
       delayDays,
       paymentKind: 'settlement',
+      ...paymentHistoryTripHintDto(trip),
     });
   }
   paymentHistory.sort((a, b) => b.collectedYmd.localeCompare(a.collectedYmd));

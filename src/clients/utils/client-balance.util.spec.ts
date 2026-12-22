@@ -28,6 +28,13 @@ function trip(
     returnAt: '2026-06-01T18:00:00.000Z',
     plannedCompletionAt: '2026-06-01T18:00:00.000Z',
     createdAt: '2026-06-01T00:00:00.000Z',
+    destinationLocality: null,
+    destinationCityMunicipality: null,
+    originLocality: null,
+    originCityMunicipality: null,
+    departureAt: null,
+    plannedDepartureAt: null,
+    operationType: null,
     ...partial,
   };
 }
