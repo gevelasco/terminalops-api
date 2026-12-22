@@ -12,6 +12,12 @@ export type DashboardTripActivityPointDto = {
   scheduled: number;
 };
 
+/** Días del mes calendario (MX) con maniobras activas (salida → regreso / hoy si en curso). */
+export type DashboardFleetMonthActivityPointDto = {
+  date: string;
+  activeTrips: number;
+};
+
 export type DashboardTopDestinationDto = {
   destination: string;
   tripCount: number;
@@ -22,7 +28,11 @@ export type DashboardRecentTripDto = {
   status: string;
   falseManeuver: boolean;
   operatorName: string;
+  destinationLocality: string | null;
+  destinationCityMunicipality: string | null;
   destination: string;
+  plannedDepartureAt: string | null;
+  plannedCompletionAt: string | null;
   clientCharge: string | null;
 };
 
@@ -35,6 +45,7 @@ export type DashboardOperationMixSliceDto = {
 export type DashboardInsightsDto = {
   operationalFlow: DashboardOperationalFlowPointDto[];
   tripActivity: DashboardTripActivityPointDto[];
+  fleetMonthActivity: DashboardFleetMonthActivityPointDto[];
   topDestinations: DashboardTopDestinationDto[];
   recentTrips: DashboardRecentTripDto[];
   operationMix: DashboardOperationMixSliceDto[];

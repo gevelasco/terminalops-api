@@ -56,6 +56,32 @@ const DESTINATION_HAS_LABEL_SQL = `(
   OR NULLIF(TRIM(trip.destination_postal_code), '') IS NOT NULL
 )`;
 
+const OPERATIONAL_TODAY_SQL = `(NOW() AT TIME ZONE '${OPERATIONAL_TZ}')::date`;
+
+/** Maniobras con salida o cierre en la ventana móvil de 30 días (no altas en sistema). */
+function sqlTripExecutedInRollingWindow(flowStartSql: string): string {
+  return `(
+    trip.status <> 'cancelled'
+    AND (
+      (
+        trip.status IN ('in_transit', 'completed')
+        AND (
+          COALESCE(trip.departure_at, trip.planned_departure_at) AT TIME ZONE '${OPERATIONAL_TZ}'
+        )::date >= ${flowStartSql}
+        AND (
+          COALESCE(trip.departure_at, trip.planned_departure_at) AT TIME ZONE '${OPERATIONAL_TZ}'
+        )::date <= ${OPERATIONAL_TODAY_SQL}
+      )
+      OR (
+        trip.status = 'completed'
+        AND trip.completed_at IS NOT NULL
+        AND (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date >= ${flowStartSql}
+        AND (trip.completed_at AT TIME ZONE '${OPERATIONAL_TZ}')::date <= ${OPERATIONAL_TODAY_SQL}
+      )
+    )
+  )`;
+}
+
 function operationDisplayLabel(
   nameSnapshot: string | null | undefined,
   operationType: string | null | undefined,
@@ -278,6 +304,7 @@ export class DashboardService {
     const [
       flowRows,
       tripActivityRows,
+      fleetMonthActivityRows,
       destinationRows,
       recentRows,
       operationRows,
@@ -395,6 +422,68 @@ export class DashboardService {
         `,
         [companyId],
       ),
+      this.tripsRepo.query(
+        `
+        WITH bounds AS (
+          SELECT
+            date_trunc(
+              'month',
+              (NOW() AT TIME ZONE '${OPERATIONAL_TZ}')::date
+            )::date AS month_start,
+            (
+              date_trunc(
+                'month',
+                (NOW() AT TIME ZONE '${OPERATIONAL_TZ}')::date
+              )
+              + interval '1 month'
+              - interval '1 day'
+            )::date AS month_end
+        ),
+        days AS (
+          SELECT generate_series(b.month_start, b.month_end, interval '1 day')::date AS day
+          FROM bounds b
+        ),
+        trip_windows AS (
+          SELECT
+            trip.id,
+            (
+              CASE
+                WHEN trip.status = 'scheduled' AND trip.departure_at IS NULL THEN NULL::timestamptz
+                ELSE COALESCE(trip.departure_at, trip.planned_departure_at)
+              END
+              AT TIME ZONE '${OPERATIONAL_TZ}'
+            )::date AS start_day,
+            (
+              CASE
+                WHEN trip.status = 'scheduled' AND trip.departure_at IS NULL THEN NULL::timestamptz
+                WHEN trip.status = 'in_transit' THEN (NOW() AT TIME ZONE '${OPERATIONAL_TZ}')
+                WHEN trip.status = 'completed' THEN
+                  COALESCE(trip.return_at, trip.completed_at, trip.planned_completion_at)
+                ELSE COALESCE(trip.return_at, trip.planned_completion_at)
+              END
+              AT TIME ZONE '${OPERATIONAL_TZ}'
+            )::date AS end_day
+          FROM ${tripsSchema}.trips trip
+          WHERE trip.company_id = $1
+            AND trip.deleted_at IS NULL
+            AND trip.status <> 'cancelled'
+        )
+        SELECT
+          to_char(d.day, 'YYYY-MM-DD') AS date,
+          COUNT(tw.id) FILTER (
+            WHERE tw.start_day IS NOT NULL
+              AND tw.end_day IS NOT NULL
+              AND tw.start_day <= tw.end_day
+              AND d.day >= tw.start_day
+              AND d.day <= tw.end_day
+          )::int AS active_trips
+        FROM days d
+        LEFT JOIN trip_windows tw ON TRUE
+        GROUP BY d.day
+        ORDER BY d.day ASC
+        `,
+        [companyId],
+      ),
       this.tripsRepo
         .createQueryBuilder('trip')
         .select(DESTINATION_DISPLAY_LABEL_SQL, 'destination')
@@ -422,6 +511,8 @@ export class DashboardService {
           `COALESCE(NULLIF(TRIM(operator.name), ''), 'Sin operador')`,
           'operatorName',
         )
+        .addSelect('trip.destinationLocality', 'destinationLocality')
+        .addSelect('trip.destinationCityMunicipality', 'destinationCityMunicipality')
         .addSelect(
           `COALESCE(
             NULLIF(TRIM(CONCAT_WS(', ', NULLIF(TRIM(trip.destination_locality), ''), NULLIF(TRIM(trip.destination_city_municipality), ''))), ''),
@@ -430,9 +521,12 @@ export class DashboardService {
           )`,
           'destination',
         )
+        .addSelect('trip.plannedDepartureAt', 'plannedDepartureAt')
+        .addSelect('trip.plannedCompletionAt', 'plannedCompletionAt')
         .addSelect('trip.clientCharge', 'clientCharge')
         .where('trip.companyId = :companyId', { companyId })
         .andWhere('trip.deleted_at IS NULL')
+        .andWhere(sqlTripExecutedInRollingWindow(flowStartSql))
         .orderBy('COALESCE(trip.plannedDepartureAt, trip.createdAt)', 'DESC')
         .limit(6)
         .getRawMany<{
@@ -440,7 +534,11 @@ export class DashboardService {
           status: string;
           falseManeuver: boolean | null;
           operatorName: string;
+          destinationLocality: string | null;
+          destinationCityMunicipality: string | null;
           destination: string;
+          plannedDepartureAt: Date | string | null;
+          plannedCompletionAt: Date | string | null;
           clientCharge: string | null;
         }>(),
       this.tripsRepo
@@ -456,9 +554,7 @@ export class DashboardService {
         .where('trip.companyId = :companyId', { companyId })
         .andWhere('trip.deleted_at IS NULL')
         .andWhere('trip.status != :cancelled', { cancelled: 'cancelled' })
-        .andWhere(
-          `(trip.created_at AT TIME ZONE '${OPERATIONAL_TZ}')::date >= ${flowStartSql}`,
-        )
+        .andWhere(sqlTripExecutedInRollingWindow(flowStartSql))
         .groupBy('trip.operationType')
         .addGroupBy('cfg.name')
         .orderBy('COUNT(*)', 'DESC')
@@ -493,6 +589,14 @@ export class DashboardService {
       scheduled: Number(row.scheduled) || 0,
     }));
 
+    const fleetMonthActivity = (fleetMonthActivityRows as Array<{
+      date: string;
+      active_trips: number;
+    }>).map((row) => ({
+      date: String(row.date),
+      activeTrips: Number(row.active_trips) || 0,
+    }));
+
     const topDestinations = destinationRows.map((row) => ({
       destination: String(row.destination),
       tripCount: Number(row.trip_count) || 0,
@@ -503,7 +607,23 @@ export class DashboardService {
       status: String(row.status ?? ''),
       falseManeuver: row.falseManeuver === true,
       operatorName: String(row.operatorName ?? 'Sin operador'),
+      destinationLocality:
+        row.destinationLocality != null
+          ? String(row.destinationLocality)
+          : null,
+      destinationCityMunicipality:
+        row.destinationCityMunicipality != null
+          ? String(row.destinationCityMunicipality)
+          : null,
       destination: String(row.destination ?? ''),
+      plannedDepartureAt:
+        row.plannedDepartureAt != null
+          ? new Date(row.plannedDepartureAt).toISOString()
+          : null,
+      plannedCompletionAt:
+        row.plannedCompletionAt != null
+          ? new Date(row.plannedCompletionAt).toISOString()
+          : null,
       clientCharge:
         row.clientCharge != null ? String(row.clientCharge) : null,
     }));
@@ -519,6 +639,7 @@ export class DashboardService {
     return {
       operationalFlow,
       tripActivity,
+      fleetMonthActivity,
       topDestinations,
       recentTrips,
       operationMix,
