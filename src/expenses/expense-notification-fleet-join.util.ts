@@ -5,6 +5,7 @@ import type { Expense } from './entities/expense.entity';
 export const EXPENSE_NOTIFICATION_COLUMNS = [
   'e.id',
   'e.companyId',
+  'e.tripId',
   'e.category',
   'e.amount',
   'e.currency',
@@ -13,6 +14,7 @@ export const EXPENSE_NOTIFICATION_COLUMNS = [
   'e.description',
   'e.relatedUnitId',
   'e.relatedEquipmentId',
+  'e.relatedOperatorId',
   'e.paidAt',
   'e.discardedAt',
 ] as const;
@@ -25,8 +27,13 @@ export function applyExpenseNotificationFleetJoins(
   qb: SelectQueryBuilder<Expense>,
 ): SelectQueryBuilder<Expense> {
   return qb
+    .leftJoin('e.trip', 'trip')
+    .leftJoin('trip.operator', 'tripOperator')
     .leftJoin('e.relatedUnit', 'relatedUnit')
     .leftJoin('e.relatedEquipment', 'relatedEquipment')
+    .leftJoin('e.relatedOperator', 'relatedOperator')
+    .addSelect(['trip.id', 'trip.maneuverCode'])
+    .addSelect(['tripOperator.id', 'tripOperator.name'])
     .addSelect([
       'relatedUnit.id',
       'relatedUnit.trailerBrandAbbr',
@@ -38,7 +45,8 @@ export function applyExpenseNotificationFleetJoins(
       'relatedEquipment.trailerBrandAbbr',
       'relatedEquipment.trailerYear',
       'relatedEquipment.plate',
-    ]);
+    ])
+    .addSelect(['relatedOperator.id', 'relatedOperator.name']);
 }
 
 export function assignFleetRelationIdsFromJoins(expense: Expense): void {

@@ -40,6 +40,23 @@ describe('buildExpenseFleetRelationLabel', () => {
     expect(label).toBe('Juan Pérez');
   });
 
+  it('prefers operator over unit on cuota de maniobra (dashboard labels)', () => {
+    const row = expense({
+      kind: 'operator_payment',
+      relatedOperatorId: 3,
+      relatedUnitId: 7,
+      relatedOperator: { id: 3, name: 'Pedro López' } as Expense['relatedOperator'],
+      relatedUnit: {
+        id: 7,
+        trailerBrandAbbr: 'FRE',
+        trailerYear: '2012',
+        plate: '98BL2L',
+      } as Expense['relatedUnit'],
+    });
+    expect(buildExpenseRelatedOperatorLabel(row)).toBe('Pedro López');
+    expect(buildExpenseRelatedUnitLabel(row)).toBeUndefined();
+  });
+
   it('appends verification category for verification expenses', () => {
     const label = buildExpenseFleetRelationLabel(
       expense({

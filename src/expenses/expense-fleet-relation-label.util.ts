@@ -254,6 +254,9 @@ export function buildExpenseFleetRelationLabel(expense: Expense): string | undef
 }
 
 export function buildExpenseRelatedUnitLabel(expense: Expense): string | undefined {
+  if (expense.kind === 'operator_payment' || expense.kind === 'operator_commission') {
+    return undefined;
+  }
   return tripLinkedUnitLabel(expense);
 }
 
@@ -266,5 +269,13 @@ export function buildExpenseRelatedEquipmentLabel(
 export function buildExpenseRelatedOperatorLabel(
   expense: Expense,
 ): string | undefined {
+  if (
+    expense.kind === 'operator_payment' ||
+    expense.kind === 'operator_commission' ||
+    expense.kind === 'per_diem' ||
+    expense.kind === 'lodging'
+  ) {
+    return tripLinkedOperatorLabel(expense);
+  }
   return operatorLabel(expense);
 }

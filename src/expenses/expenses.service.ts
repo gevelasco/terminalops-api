@@ -1246,8 +1246,12 @@ export class ExpensesService {
   private async attachExpenseActivityRelations(expense: Expense): Promise<Expense> {
     let relatedUnit = expense.relatedUnit;
     let relatedEquipment = expense.relatedEquipment;
+    let relatedOperator = expense.relatedOperator;
+    let trip = expense.trip;
     const unitId = expense.relatedUnitId ?? relatedUnit?.id;
     const equipmentId = expense.relatedEquipmentId ?? relatedEquipment?.id;
+    const operatorId = expense.relatedOperatorId ?? relatedOperator?.id;
+    const tripId = expense.tripId ?? trip?.id;
     if (unitId != null && !relatedUnit) {
       relatedUnit =
         (await this.unitsRepo.findOne({
@@ -1262,17 +1266,29 @@ export class ExpensesService {
           select: ['id', 'trailerBrandAbbr', 'trailerYear', 'plate'],
         })) ?? undefined;
     }
-    if (!relatedUnit && !relatedEquipment) {
-      return Object.assign(expense, {
-        ...(unitId != null ? { relatedUnitId: unitId } : {}),
-        ...(equipmentId != null ? { relatedEquipmentId: equipmentId } : {}),
-      });
+    if (operatorId != null && !relatedOperator) {
+      relatedOperator =
+        (await this.operatorsRepo.findOne({
+          where: { id: operatorId },
+          select: ['id', 'name'],
+        })) ?? undefined;
+    }
+    if (tripId != null && !trip) {
+      trip =
+        (await this.tripsRepo.findOne({
+          where: { id: tripId },
+          relations: ['operator'],
+        })) ?? undefined;
     }
     return Object.assign(expense, {
       relatedUnit,
       relatedEquipment,
+      relatedOperator,
+      trip,
       ...(unitId != null ? { relatedUnitId: unitId } : {}),
       ...(equipmentId != null ? { relatedEquipmentId: equipmentId } : {}),
+      ...(operatorId != null ? { relatedOperatorId: operatorId } : {}),
+      ...(tripId != null ? { tripId } : {}),
     });
   }
 

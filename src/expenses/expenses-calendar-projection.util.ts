@@ -21,6 +21,8 @@ export interface ExpenseCalendarEntry {
   description?: string;
   relatedUnitLabel?: string;
   relatedEquipmentLabel?: string;
+  relatedOperatorLabel?: string;
+  fleetRelationLabel?: string;
   relatedUnitId?: number | null;
   relatedEquipmentId?: number | null;
 }
@@ -152,6 +154,15 @@ export function actualEntryFromSerialized(
       typeof item['relatedEquipmentLabel'] === 'string' &&
       item['relatedEquipmentLabel'].trim()
         ? item['relatedEquipmentLabel'].trim()
+        : undefined,
+    relatedOperatorLabel:
+      typeof item['relatedOperatorLabel'] === 'string' &&
+      item['relatedOperatorLabel'].trim()
+        ? item['relatedOperatorLabel'].trim()
+        : undefined,
+    fleetRelationLabel:
+      typeof item['fleetRelationLabel'] === 'string' && item['fleetRelationLabel'].trim()
+        ? item['fleetRelationLabel'].trim()
         : undefined,
     relatedUnitId: optionalNumericId(item['relatedUnitId']),
     relatedEquipmentId: optionalNumericId(item['relatedEquipmentId']),
