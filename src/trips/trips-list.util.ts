@@ -53,3 +53,15 @@ export function applyTripListFilters(
 
   return qb;
 }
+
+/** Misma noción que salida en UI: real (si no está programada) o plan operativo. */
+export const TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR =
+  `COALESCE(CASE WHEN trip.status <> 'scheduled' THEN trip.departureAt ELSE NULL END, trip.plannedDepartureAt)`;
+
+export function applyTripListOrdering(
+  qb: SelectQueryBuilder<Trip>,
+): SelectQueryBuilder<Trip> {
+  qb.orderBy(TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR, 'DESC', 'NULLS LAST');
+  qb.addOrderBy('trip.createdAt', 'DESC');
+  return qb;
+}

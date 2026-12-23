@@ -8,6 +8,15 @@ export function normalizeTripListSearchNeedle(q: string): string {
   return q.trim().replace(/\s+/g, '-');
 }
 
+/** ISO 6346 en búsqueda: sin espacios ni guiones, mayúsculas. */
+export function normalizeTripListContainerSearchNeedle(q: string): string {
+  return q.trim().replace(/[\s-]+/g, '').toUpperCase();
+}
+
+function tripListContainerNumberNormalizedSql(column: string): string {
+  return `REPLACE(REPLACE(UPPER(COALESCE(${column}, '')), '-', ''), ' ', '')`;
+}
+
 const CODE_TOKEN_RE =
   /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+(?:-[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]+)+$/;
 const FLEET_CODE_RE =
@@ -62,6 +71,28 @@ export function tripListOperatorIdInSql(): string {
       AND op.name ILIKE :q`;
 }
 
+export function tripListContainerTripIdInSql(): string {
+  const numberSql = tripListContainerNumberNormalizedSql('tc.container_number');
+  return `SELECT tc.trip_id FROM ${schema}.trip_containers tc
+    INNER JOIN ${schema}.trips t ON t.id = tc.trip_id
+    WHERE t.company_id = :companyId
+      AND ${numberSql} ILIKE :qContainer`;
+}
+
+/** Número de contenedor (columna legacy + trip_containers). */
+export function tripListContainerSearchOrSql(): string {
+  const tripNumberSql = tripListContainerNumberNormalizedSql(
+    'trip.container_number',
+  );
+  return `(
+    :qContainerNeedle <> ''
+    AND (
+      ${tripNumberSql} ILIKE :qContainer
+      OR trip.id IN (${tripListContainerTripIdInSql()})
+    )
+  )`;
+}
+
 export function tripListCodeSearchSql(): string {
   return `(
     trip.maneuver_code ILIKE :qPrefix
@@ -94,6 +125,7 @@ export function tripListContainsSearchSql(): string {
     OR trip.operator_id IN (${tripListOperatorIdInSql()})
     OR trip.unit_id IN (${tripListUnitIdInSql()})
     OR trip.id IN (${tripListEquipmentTripIdInSql()})
+    OR ${tripListContainerSearchOrSql()}
   )`;
 }
 
@@ -102,10 +134,13 @@ export function tripListSearchParams(
   companyId: number,
 ): Record<string, string | number> {
   const needle = normalizeTripListSearchNeedle(q);
+  const containerNeedle = normalizeTripListContainerSearchNeedle(q);
   return {
     q: `%${q.trim()}%`,
     qPrefix: `${needle}%`,
     qContains: `%${needle}%`,
+    qContainer: `%${containerNeedle}%`,
+    qContainerNeedle: containerNeedle,
     companyId,
   };
 }

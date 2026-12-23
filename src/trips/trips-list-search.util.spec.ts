@@ -1,5 +1,6 @@
 import {
   isTripListCodeSearch,
+  normalizeTripListContainerSearchNeedle,
   normalizeTripListSearchNeedle,
   tripListCodeSearchSql,
   tripListContainsSearchSql,
@@ -10,6 +11,17 @@ describe('normalizeTripListSearchNeedle', () => {
   it('turns plate spaces into hyphens', () => {
     expect(normalizeTripListSearchNeedle('VOL-2021-12 AB 98L')).toBe(
       'VOL-2021-12-AB-98L',
+    );
+  });
+});
+
+describe('normalizeTripListContainerSearchNeedle', () => {
+  it('strips spaces and hyphens for ISO container lookup', () => {
+    expect(normalizeTripListContainerSearchNeedle(' hlBU 1869605 ')).toBe(
+      'HLBU1869605',
+    );
+    expect(normalizeTripListContainerSearchNeedle('HLBU-1869605')).toBe(
+      'HLBU1869605',
     );
   });
 });
@@ -49,6 +61,8 @@ describe('trip list search SQL', () => {
     const sql = tripListContainsSearchSql();
     expect(sql).toContain('trip.unit_id IN');
     expect(sql).toContain('trip.operator_id IN');
+    expect(sql).toContain('trip_containers');
+    expect(sql).toContain('trip.container_number');
     expect(sql).not.toContain('EXISTS');
     expect(sql).not.toContain('CAST(');
   });
@@ -58,7 +72,17 @@ describe('trip list search SQL', () => {
       q: '%VOL-2021-12-AB-98L%',
       qPrefix: 'VOL-2021-12-AB-98L%',
       qContains: '%VOL-2021-12-AB-98L%',
+      qContainer: '%VOL202112AB98L%',
+      qContainerNeedle: 'VOL202112AB98L',
       companyId: 7,
+    });
+  });
+
+  it('passes container needles for ISO-style numbers', () => {
+    expect(tripListSearchParams('HLBU 1869605', 3)).toMatchObject({
+      qContainer: '%HLBU1869605%',
+      qContainerNeedle: 'HLBU1869605',
+      companyId: 3,
     });
   });
 });

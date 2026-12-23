@@ -1,7 +1,9 @@
 import {
   applyTripListFilters,
+  applyTripListOrdering,
   normalizeTripListLimit,
   TRIP_LIST_DEFAULT_LIMIT,
+  TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR,
 } from './trips-list.util';
 import { parseTripListStatusFilter } from './dto/list-trips-query.dto';
 
@@ -38,9 +40,25 @@ function createQueryBuilderMock() {
   const qb = {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
+    orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
   };
   return qb;
 }
+
+describe('applyTripListOrdering', () => {
+  it('orders by operative departure desc, then createdAt', () => {
+    const qb = createQueryBuilderMock();
+    applyTripListOrdering(qb as never);
+
+    expect(qb.orderBy).toHaveBeenCalledWith(
+      TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR,
+      'DESC',
+      'NULLS LAST',
+    );
+    expect(qb.addOrderBy).toHaveBeenCalledWith('trip.createdAt', 'DESC');
+  });
+});
 
 describe('applyTripListFilters search', () => {
   it('uses prefix + unit_id IN for maneuver-like codes', () => {

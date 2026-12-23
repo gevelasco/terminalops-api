@@ -59,6 +59,7 @@ import { isFleetLinkOptionsSearchAllowed } from 'src/fleet/fleet-link-options-se
 import type { ListTripsQueryDto } from './dto/list-trips-query.dto';
 import {
   applyTripListFilters,
+  applyTripListOrdering,
   normalizeTripListLimit,
 } from './trips-list.util';
 import { tripNotDeletedSql } from './trip-visibility.util';
@@ -221,7 +222,7 @@ export class TripsService {
       .addSelect(['operator.id', 'operator.name'])
       .leftJoinAndSelect('trip.tripEquipment', 'tripEquipment');
     applyTripListFilters(rowsQb, companyId, query);
-    rowsQb.orderBy('trip.createdAt', 'DESC');
+    applyTripListOrdering(rowsQb);
 
     if (limit > 0) {
       rowsQb.skip((page - 1) * limit).take(limit);
