@@ -54,15 +54,22 @@ export function applyTripListFilters(
   return qb;
 }
 
+export const TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS =
+  'operative_departure_sort';
+
 /** Misma noción que salida en UI: real (si no está programada) o plan operativo. */
-export const TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR =
+export const TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL =
   `COALESCE(CASE WHEN trip.status <> 'scheduled' THEN trip.departure_at ELSE NULL END, trip.planned_departure_at)`;
 
 export function applyTripListOrdering(
   qb: SelectQueryBuilder<Trip>,
 ): SelectQueryBuilder<Trip> {
-  // Expresión con columnas snake_case: TypeORM parte `orderBy` por `.` y camelCase rompe COALESCE(... trip.departureAt).
-  qb.orderBy(TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR, 'DESC', 'NULLS LAST');
+  // TypeORM interpreta cualquier `.` dentro de orderBy() como alias.columna; la expresión va en addSelect.
+  qb.addSelect(
+    TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL,
+    TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS,
+  );
+  qb.orderBy(TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS, 'DESC', 'NULLS LAST');
   qb.addOrderBy('trip.created_at', 'DESC');
   return qb;
 }

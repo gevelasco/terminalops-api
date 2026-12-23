@@ -3,7 +3,8 @@ import {
   applyTripListOrdering,
   normalizeTripListLimit,
   TRIP_LIST_DEFAULT_LIMIT,
-  TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR,
+  TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL,
+  TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS,
 } from './trips-list.util';
 import { parseTripListStatusFilter } from './dto/list-trips-query.dto';
 
@@ -40,6 +41,7 @@ function createQueryBuilderMock() {
   const qb = {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
     addOrderBy: jest.fn().mockReturnThis(),
   };
@@ -51,8 +53,12 @@ describe('applyTripListOrdering', () => {
     const qb = createQueryBuilderMock();
     applyTripListOrdering(qb as never);
 
+    expect(qb.addSelect).toHaveBeenCalledWith(
+      TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL,
+      TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS,
+    );
     expect(qb.orderBy).toHaveBeenCalledWith(
-      TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_EXPR,
+      TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS,
       'DESC',
       'NULLS LAST',
     );
