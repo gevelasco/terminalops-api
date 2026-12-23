@@ -4,6 +4,7 @@ import {
   normalizeTripContainerNumber,
   normalizeTripCargoCategory,
 } from './trip-cargo-category.util';
+import { normalizeTripContainerType } from './trip-container-type.util';
 
 export type NormalizedTripContainerSlot = {
   slot: number;
@@ -15,7 +16,7 @@ export function isTripContainerSlotEmpty(slot: {
   containerType?: string | null;
   containerNumber?: string | null;
 }): boolean {
-  const type = String(slot.containerType ?? 'na').trim().toLowerCase() || 'na';
+  const type = normalizeTripContainerType(slot.containerType);
   const num = normalizeTripContainerNumber(slot.containerNumber);
   return type === 'na' && !num;
 }
@@ -60,7 +61,7 @@ export function resolveTripContainersForCreate(input: {
     if (slot < 1 || slot > maxSlots) {
       throw new Error('INVALID_CONTAINER_SLOT');
     }
-    const containerType = String(row.containerType ?? 'na').trim() || 'na';
+    const containerType = normalizeTripContainerType(row.containerType);
     const containerNumber = normalizeTripContainerNumber(row.containerNumber);
     if (containerNumber && !isValidTripContainerNumber(containerNumber)) {
       throw new Error('INVALID_CONTAINER_NUMBER');

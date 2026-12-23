@@ -1,3 +1,5 @@
+import { normalizeTripContainerType } from './trip-container-type.util';
+
 export const TRIP_CARGO_CATEGORY_VALUES = [
   'contenedor',
   'material',
@@ -79,7 +81,7 @@ export function resolveTripCargoFields(input: {
     };
   }
 
-  const containerType = String(input.containerType ?? 'na').trim() || 'na';
+  const containerType = normalizeTripContainerType(input.containerType);
   return {
     cargoCategory,
     containerType,
