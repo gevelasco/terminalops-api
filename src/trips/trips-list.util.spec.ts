@@ -62,7 +62,7 @@ describe('applyTripListOrdering', () => {
       'DESC',
       'NULLS LAST',
     );
-    expect(qb.addOrderBy).toHaveBeenCalledWith('trip.created_at', 'DESC');
+    expect(qb.addOrderBy).toHaveBeenCalledWith('trip.createdAt', 'DESC');
   });
 });
 

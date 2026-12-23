@@ -59,17 +59,17 @@ export const TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS =
 
 /** Misma noción que salida en UI: real (si no está programada) o plan operativo. */
 export const TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL =
-  `COALESCE(CASE WHEN trip.status <> 'scheduled' THEN trip.departure_at ELSE NULL END, trip.planned_departure_at)`;
+  `COALESCE(CASE WHEN trip.status <> 'scheduled' THEN trip.departureAt ELSE NULL END, trip.plannedDepartureAt)`;
 
 export function applyTripListOrdering(
   qb: SelectQueryBuilder<Trip>,
 ): SelectQueryBuilder<Trip> {
-  // TypeORM interpreta cualquier `.` dentro de orderBy() como alias.columna; la expresión va en addSelect.
+  // orderBy() no admite expresiones con `.`; con joins+skip/take TypeORM usa rutas de entidad (createdAt, no created_at).
   qb.addSelect(
     TRIP_LIST_OPERATIVE_DEPARTURE_ORDER_SQL,
     TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS,
   );
   qb.orderBy(TRIP_LIST_OPERATIVE_DEPARTURE_SORT_ALIAS, 'DESC', 'NULLS LAST');
-  qb.addOrderBy('trip.created_at', 'DESC');
+  qb.addOrderBy('trip.createdAt', 'DESC');
   return qb;
 }
