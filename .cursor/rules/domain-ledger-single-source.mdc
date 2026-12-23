@@ -1,0 +1,12 @@
+---
+description: Una sola fuente de verdad — dominio vs ledger de gastos
+alwaysApply: true
+---
+
+# Dominio y ledger (TerminalOps API)
+
+- Persistencia de dominio y sync a `expenses` en el **mismo** flujo de guardado; la app no debe duplicar `POST /expenses` para esos eventos.
+- Servicios `Fleet*ExpenseSyncService` y utilidades `*-expense-sync.util.ts` son los writers automáticos de flota; documentar nuevos sync aquí y en `docs/DOMAIN_AND_LEDGER.md`.
+- Sync debe ser **idempotente** (p. ej. `maintenanceEntryMatchesExpense` antes de `expensesService.create`).
+- **Reportes**: KPIs de mantenimiento usan `sumFleetMaintenanceEntryCosts` (bitácora), no `sumFleetExpenseKind('maintenance')` para el mismo indicador.
+- Al agregar KPIs: elegir dominio **o** ledger y no duplicar el mismo costo en ambos.

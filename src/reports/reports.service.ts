@@ -230,6 +230,7 @@ export class ReportsService {
       incomeEventRows,
       receivableEventRows,
       payableExpenses,
+      maintenanceBitacoraSpendRow,
     ] = await Promise.all([
       this.queryBalanceTripTotals(scope),
       this.queryPeriodExpenseFacts(scope),
@@ -260,6 +261,7 @@ export class ReportsService {
           { to: scope.to },
         )
         .getMany(),
+      this.sumFleetMaintenanceEntryCosts(scope),
     ]);
 
     const collectedInPeriod = tripTotals.collected;
@@ -273,7 +275,7 @@ export class ReportsService {
     const expenseKindRows = expenseFacts.kindRows;
     const tollsSpendRow = { sum: String(expenseFacts.tolls) };
     const operatorSpendRow = { sum: String(expenseFacts.operatorSpend) };
-    const maintenanceSpendRow = { sum: String(expenseFacts.maintenanceSpend) };
+    const maintenanceSpendRow = maintenanceBitacoraSpendRow;
     const marginRows = clientProfitRows.slice(0, 3);
     const profitabilityRow = clientProfitRows.reduce(
       (totals, row) => ({
@@ -1985,7 +1987,7 @@ export class ReportsService {
       this.queryFleetUnits(scope),
       this.queryFleetMaintenanceEvents(scope),
       this.countFleetMaintenanceEvents(scope),
-      this.sumFleetExpenseKind(scope, ['maintenance', 'repair', 'tires']),
+      this.sumFleetMaintenanceEntryCosts(scope),
     ]);
     const topUnitRows = fleetUnitRows.slice(0, 8);
     const tireWearRows = fleetUnitRows;
@@ -2278,6 +2280,30 @@ export class ReportsService {
       `,
       params,
     );
+  }
+
+  /**
+   * Mismo origen que la tabla «Mantenimientos del periodo» (bitácora de flota).
+   * El ledger refleja bitácora vía `FleetMaintenanceExpenseSyncService`; este KPI no usa suma por `kind`.
+   */
+  private sumFleetMaintenanceEntryCosts(
+    scope: ReportsScope,
+  ): Promise<{ sum: string } | undefined> {
+    const schema = this.maintenanceEntriesRepo.metadata.schema;
+    return this.maintenanceEntriesRepo
+      .query(
+        `
+        SELECT COALESCE(SUM(me.cost::numeric), 0)::text AS sum
+        FROM ${schema}.fleet_maintenance_entries me
+        LEFT JOIN ${schema}.units u ON u.id = me.unit_id
+        LEFT JOIN ${schema}.equipment eq ON eq.id = me.equipment_id
+        WHERE (u.company_id = $1 OR eq.company_id = $1)
+          AND me.entry_date IS NOT NULL
+          AND me.entry_date BETWEEN $2::date AND $3::date
+        `,
+        [scope.companyId, scope.from, scope.to],
+      )
+      .then((rows) => rows[0] as { sum: string } | undefined);
   }
 
   private sumFleetExpenseKind(
