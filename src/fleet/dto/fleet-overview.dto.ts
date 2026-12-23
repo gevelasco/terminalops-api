@@ -54,6 +54,8 @@ export class FleetOverviewTripDto {
   /** Km operativos ida + vuelta (mismo criterio que maniobras). */
   operationalDistanceKm?: number;
   operatorName?: string;
+  /** Números ISO por slot de contenedor (orden slot 1, 2, …). */
+  containerNumbers?: string[];
 }
 
 export class FleetOverviewMaintenanceDto {

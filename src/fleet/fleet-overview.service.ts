@@ -41,6 +41,7 @@ import {
   loadLatestMaintenanceByOwnerIds,
   loadLatestVerificationByOwnerIds,
 } from './fleet-latest-entries.loader';
+import { fleetOverviewContainerNumbers } from './fleet-overview-trip-containers.util';
 
 function optionalFleetSerial(
   value: string | null | undefined,
@@ -209,7 +210,7 @@ export class FleetOverviewService {
       includeEquipmentRows
         ? {
             where: tripWhere,
-            relations: ['tripEquipment', 'operator'],
+            relations: ['tripEquipment', 'operator', 'tripContainers'],
             order: { plannedDepartureAt: 'ASC' },
           }
         : {
@@ -427,6 +428,7 @@ export class FleetOverviewService {
                 : null,
             ) ?? undefined,
           operatorName: resolveOperatorDisplayName(activeTrip),
+          containerNumbers: fleetOverviewContainerNumbers(activeTrip),
         };
       } else {
         const maint = buildMaintenanceSummary(unitMeta, maintenancePolicy);
@@ -570,7 +572,7 @@ export class FleetOverviewService {
         id: In([...allowedTripIds]),
         deletedAt: IsNull(),
       },
-      relations: ['tripEquipment', 'operator'],
+      relations: ['tripEquipment', 'operator', 'tripContainers'],
       order: { plannedDepartureAt: 'ASC' },
     });
 
@@ -734,6 +736,7 @@ export class FleetOverviewService {
                 : null,
             ) ?? undefined,
           operatorName: resolveOperatorDisplayName(activeTrip),
+          containerNumbers: fleetOverviewContainerNumbers(activeTrip),
         },
       });
     }
